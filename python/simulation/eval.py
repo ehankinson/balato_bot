@@ -16,6 +16,11 @@ def main():
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--decks", default="Red,Magic,Painted")
     parser.add_argument("--stake", default="White")
+    parser.add_argument(
+        "--endless",
+        action="store_true",
+        help="continue past ante eight until loss or the action horizon",
+    )
     args = parser.parse_args()
     model = load_policy(args.checkpoint, args.device)
     decks = tuple(getattr(engine.Deck, name.strip()) for name in args.decks.split(","))
@@ -28,6 +33,7 @@ def main():
             decks=decks,
             batch_size=args.batch_size,
             stake=getattr(engine.Stake, args.stake),
+            stop_at_ante_eight=not args.endless,
         )
     )
 

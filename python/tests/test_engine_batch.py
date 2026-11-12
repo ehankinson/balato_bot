@@ -58,6 +58,10 @@ def test_seeded_batch_actions_match_single_trajectories_and_are_independent():
         assert result["blind_scores"].dtype == np.uint64
         assert result["blind_scores"].shape == (len(singles),)
         assert result["blind_scores"].tolist() == [game.blind_score for game in singles]
+        assert result["blind_targets"].dtype == np.uint64
+        assert result["blind_targets"].tolist() == [
+            game.blind_target for game in singles
+        ]
         for actual, single in zip(
             unbatch_observations(result["observations"]), singles
         ):

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class RewardConfig:
-    cleared_blind: float = 1.0
-    ante_eight: float = 25.0
+    cleared_blind: float = 10.0
+    ante_eight: float = 250.0
     loss: float = -25.0
     rejected_attempt: float = -0.1
 

@@ -1475,7 +1475,10 @@ def test_0027_raised_fist_lowest_held_card_and_steel_kings():
                 build_card(Rank.TWO, Suit.CLUBS, Enhancement.STEEL, Seal.RED),
                 build_card(Rank.KING, Suit.SPADES, Enhancement.STEEL),
                 build_card(
-                    Rank.KING, Suit.HEARTS, Enhancement.STEEL, edition=Edition.POLYCHROME
+                    Rank.KING,
+                    Suit.HEARTS,
+                    Enhancement.STEEL,
+                    edition=Edition.POLYCHROME,
                 ),
             ],
             unscored_held=[
@@ -1522,9 +1525,14 @@ def test_0028_business_card_face_card_economy_with_hanging_chad():
             hand_stats=HAND_STATS[PokerHand.STRAIGHT],
             scored_played=[
                 build_card(Rank.JACK, Suit.SPADES, Enhancement.LUCKY, Seal.RED),
-                build_card(Rank.QUEEN, Suit.CLUBS, Enhancement.GLASS, edition=Edition.FOIL),
                 build_card(
-                    Rank.KING, Suit.DIAMONDS, Enhancement.MULT, edition=Edition.POLYCHROME
+                    Rank.QUEEN, Suit.CLUBS, Enhancement.GLASS, edition=Edition.FOIL
+                ),
+                build_card(
+                    Rank.KING,
+                    Suit.DIAMONDS,
+                    Enhancement.MULT,
+                    edition=Edition.POLYCHROME,
                 ),
                 build_card(Rank.TEN, Suit.HEARTS),
                 build_card(Rank.ACE, Suit.HEARTS, Enhancement.STEEL),
@@ -1574,7 +1582,10 @@ def test_0029_ancient_joker_suit_target_with_red_seal_glass_card():
             scored_played=[
                 build_card(Rank.ACE, Suit.SPADES, Enhancement.GLASS, Seal.RED),
                 build_card(
-                    Rank.KING, Suit.SPADES, Enhancement.LUCKY, edition=Edition.POLYCHROME
+                    Rank.KING,
+                    Suit.SPADES,
+                    Enhancement.LUCKY,
+                    edition=Edition.POLYCHROME,
                 ),
                 build_card(Rank.QUEEN, Suit.SPADES, Enhancement.MULT),
                 build_card(Rank.JACK, Suit.SPADES, Enhancement.WILD),
@@ -1630,7 +1641,9 @@ def test_0030_full_scoring_chaos_splash_lucky_glass_held_steel():
                 build_card(Rank.QUEEN, Suit.DIAMONDS, Enhancement.GOLD),
                 build_card(Rank.NINE, Suit.SPADES, Enhancement.GLASS, Seal.RED),
                 build_card(Rank.NINE, Suit.HEARTS, Enhancement.LUCKY),
-                build_card(Rank.SIX, Suit.CLUBS, Enhancement.MULT, edition=Edition.FOIL),
+                build_card(
+                    Rank.SIX, Suit.CLUBS, Enhancement.MULT, edition=Edition.FOIL
+                ),
                 build_card(Rank.FOUR, Suit.DIAMONDS, Enhancement.BONUS),
             ],
             scored_held=[

@@ -17,7 +17,9 @@ def playing_game():
 def shop_game():
     game = playing_game()
     for _ in range(4):
-        phase = game.apply_action(engine.Action.PlayCards, targets=indices([0, 1, 2, 3, 4]))
+        phase = game.apply_action(
+            engine.Action.PlayCards, targets=indices([0, 1, 2, 3, 4])
+        )
         if phase != 1:
             break
     assert phase == 2
@@ -26,10 +28,24 @@ def shop_game():
 
 def test_engine_action_codes_match_schema_v1():
     names = (
-        "SelectBlind", "SkipBlind", "PlayCards", "DiscardCards", "BuyShopItem",
-        "BuyVoucher", "RerollShop", "BuyPack", "SelectPackOption", "UseConsumable",
-        "SellJoker", "SellConsumable", "LeaveShop", "SkipPack", "UsePackConsumable",
-        "ReorderJokers", "ReorderHand", "RerollBoss",
+        "SelectBlind",
+        "SkipBlind",
+        "PlayCards",
+        "DiscardCards",
+        "BuyShopItem",
+        "BuyVoucher",
+        "RerollShop",
+        "BuyPack",
+        "SelectPackOption",
+        "UseConsumable",
+        "SellJoker",
+        "SellConsumable",
+        "LeaveShop",
+        "SkipPack",
+        "UsePackConsumable",
+        "ReorderJokers",
+        "ReorderHand",
+        "RerollBoss",
     )
     assert [int(getattr(engine.Action, name)) for name in names] == list(range(18))
     assert not hasattr(engine.Action, "SelectPackOptions")
@@ -92,7 +108,10 @@ def test_card_and_permutation_targets_are_strict_arrays():
             game.apply_action(engine.Action.DiscardCards, targets=value)
         with pytest.raises(TypeError):
             game.apply_action(engine.Action.ReorderHand, order=value)
-    assert game.apply_action(engine.Action.ReorderHand, order=indices(range(7, -1, -1))) == 1
+    assert (
+        game.apply_action(engine.Action.ReorderHand, order=indices(range(7, -1, -1)))
+        == 1
+    )
 
 
 @pytest.mark.parametrize("targets", [[], [0, 0], [8], [0, 1, 2, 3, 4, 5]])

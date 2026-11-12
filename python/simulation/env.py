@@ -20,11 +20,12 @@ class StepResult:
     truncated: bool
     end_reason: str | None
     completed_blind_score: int | None
+    completed_blind_target: int | None
     error: str | None = None
 
 
 class EpisodeState:
-    def __init__(self, horizon, rejection_limit, rewards):
+    def __init__(self, horizon, rejection_limit, rewards, *, stop_at_ante_eight=True):
         if horizon <= 0 or rejection_limit <= 0:
             raise ValueError("horizon and rejection limit must be positive")
         self.horizon, self.rejection_limit, self.rewards = (
@@ -33,6 +34,7 @@ class EpisodeState:
             rewards,
         )
         self.done = False
+        self.stop_at_ante_eight = stop_at_ante_eight
         self.accepted_commands = self.consecutive_rejections = 0
         self.observation = None
         self.reordered = set()
@@ -43,7 +45,9 @@ class EpisodeState:
         self.done = False
         self.accepted_commands = self.consecutive_rejections = 0
 
-    def finish(self, observation, accepted, error, command_kind, blind_score):
+    def finish(
+        self, observation, accepted, error, command_kind, blind_score, blind_target
+    ):
         before = self.observation
         if accepted:
             self.accepted_commands += 1
@@ -57,8 +61,8 @@ class EpisodeState:
         observation = policy_observation(observation, self.reordered)
         self.observation = observation
         lost = bool(observation["run.flags"][0])
-        won = bool(observation["run.flags"][1])
-        # The training objective ends at ante eight; Rust itself remains endless.
+        won = self.stop_at_ante_eight and bool(observation["run.flags"][1])
+        # Ante eight is optionally terminal; Rust itself remains endless.
         terminated = lost or won
         if lost:
             reason = "loss"
@@ -74,12 +78,10 @@ class EpisodeState:
         self.done = terminated or truncated
         # Capture the final scoring action, even though blind observation columns
         # are hidden after shop entry/death. A selected blind may also end at once.
-        completed_blind_score = (
-            int(blind_score)
-            if accepted
+        completed = (
+            accepted
             and (before["run.cat"][0] == 1 or command_kind == 0)
             and observation["run.cat"][0] != 1
-            else None
         )
         return StepResult(
             observation,
@@ -88,7 +90,8 @@ class EpisodeState:
             terminated,
             truncated,
             reason,
-            completed_blind_score,
+            int(blind_score) if completed else None,
+            int(blind_target) if completed else None,
             error,
         )
 
@@ -101,11 +104,14 @@ class GameEnv:
         deck=engine.Deck.Red,
         stake=engine.Stake.White,
         rewards=None,
+        *,
+        stop_at_ante_eight=True,
     ):
         self.state = EpisodeState(
             horizon,
             max_consecutive_rejections,
             rewards if rewards is not None else RewardConfig(),
+            stop_at_ante_eight=stop_at_ante_eight,
         )
         self.deck, self.stake = deck, stake
         self.game = None
@@ -142,6 +148,7 @@ class GameEnv:
             error,
             command.kind,
             self.game.blind_score if accepted else None,
+            self.game.blind_target if accepted else None,
         )
 
 
@@ -160,13 +167,21 @@ class BatchEnv:
         horizon=4096,
         max_consecutive_rejections=32,
         rewards=None,
+        *,
+        stop_at_ante_eight=True,
     ):
         self.games = engine.new_batch(
             np.array(seeds, dtype=np.uint64), decks=decks, stakes=stakes
         )
         rewards = rewards if rewards is not None else RewardConfig()
         self.states = [
-            EpisodeState(horizon, max_consecutive_rejections, rewards) for _ in seeds
+            EpisodeState(
+                horizon,
+                max_consecutive_rejections,
+                rewards,
+                stop_at_ante_eight=stop_at_ante_eight,
+            )
+            for _ in seeds
         ]
         self.observations = self.games.observe()
         self.snapshots = unbatch_observations(self.observations)
@@ -218,6 +233,7 @@ class BatchEnv:
                     result["errors"][index],
                     int(commands[index, 0]),
                     result["blind_scores"][index],
+                    result["blind_targets"][index],
                 )
                 if result["attempted"][index]
                 else None

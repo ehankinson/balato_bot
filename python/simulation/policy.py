@@ -3,17 +3,18 @@
 from dataclasses import dataclass
 from math import sqrt
 
+import numpy as np
 import torch
 from torch import nn
-from torch.nn.utils.rnn import pad_sequence
 
 from simulation.encoder import (
     CONTEXT,
     TABLES,
     ResourceLimits,
+    Rows,
     RowSpec,
     UnsupportedObservation,
-    tensor_observation,
+    tensor_observations,
 )
 
 
@@ -122,6 +123,26 @@ class PolicyOutput:
     def objects(self, game, collection):
         return self.rows[collection][game, : self.lengths[game][collection]]
 
+    def expand(self, slots, count):
+        """Place outputs for live ``slots`` in a ``count``-slot batch; other slots stay zero."""
+        index = torch.as_tensor(slots, dtype=torch.long, device=self.state.device)
+
+        def full(tensor):
+            result = tensor.new_zeros((count, *tensor.shape[1:]))
+            result[index] = tensor
+            return result
+
+        lengths = [{name: 0 for name in self.lengths[0]} for _ in range(count)]
+        for slot, length in zip(slots, self.lengths):
+            lengths[slot] = length
+        return PolicyOutput(
+            full(self.state),
+            full(self.action_logits),
+            full(self.value),
+            {name: full(rows) for name, rows in self.rows.items()},
+            lengths,
+        )
+
 
 class GamePolicy(nn.Module):
     def __init__(self, config=None, limits=None):
@@ -165,83 +186,72 @@ class GamePolicy(nn.Module):
         self.history = nn.GRUCell(width, width)
 
     def prepare(self, observations):
-        from simulation.encoder import Rows
-
         if not observations:
             raise ValueError("a policy batch must contain observations")
-        adapted = [
-            tensor_observation(observation, self.limits) for observation in observations
-        ]
-        lengths = [
-            {name: len(rows.present) for name, rows in game.items()} for game in adapted
-        ]
+        adapted, lengths = tensor_observations(observations, self.limits)
+        games = len(observations)
         maxima = {
             name: max(length[name] for length in lengths) for name in self.encoders
         }
         tokens = sum(maxima.values())
         if (
             tokens > self.limits.max_tokens
-            or len(observations) * tokens * tokens
-            > self.limits.max_batch_attention_cells
+            or games * tokens * tokens > self.limits.max_batch_attention_cells
         ):
             raise UnsupportedObservation(
-                "padded attention batch exceeds resource limits; reduce minibatch size"
+                "padded attention batch exceeds resource limits; reduce batch size"
             )
-        features, positions, present, offsets = {}, {}, {}, {}
+        features, positions, present, sizes, starts = {}, {}, {}, {}, {}
         for name in self.encoders:
-            rows = Rows(
-                *(
-                    torch.cat([getattr(game[name], field) for game in adapted])
-                    for field in ("cat", "num", "flags", "visible", "present")
+            sizes[name] = torch.tensor([length[name] for length in lengths])
+            starts[name] = torch.cumsum(sizes[name], 0) - sizes[name]
+            columns = torch.arange(maxima[name])
+            valid = columns < sizes[name][:, None]
+            features[name] = self.encoders[name].prepare(adapted[name])
+            positions[name] = torch.where(
+                valid,
+                columns + starts[name][:, None],
+                torch.zeros((), dtype=torch.long),
+            )
+            present[name] = torch.zeros((games, maxima[name]), dtype=torch.bool)
+            present[name][valid] = adapted[name].present
+        # Concatenate sparse tooltip rows, but attach to their true parent/slot.
+        cats, vals, vis, exists = (
+            torch.from_numpy(
+                np.concatenate(
+                    [
+                        observation[f"joker_values.{field}"]
+                        for observation in observations
+                    ]
                 )
             )
-            features[name] = self.encoders[name].prepare(rows)
-            starts = [0]
-            for length in lengths:
-                starts.append(starts[-1] + length[name])
-            offsets[name] = starts
-            positions[name] = pad_sequence(
-                [
-                    torch.arange(length[name]) + start
-                    for length, start in zip(lengths, starts)
-                ],
-                batch_first=True,
-            )
-            present[name] = pad_sequence(
-                [game[name].present for game in adapted], batch_first=True
-            )
-        # Concatenate sparse tooltip rows, but attach to their true parent/slot.
-        value_cats, value_nums, value_vis, value_present = [], [], [], []
-        links = {name: ([], []) for name in ("jokers", "shop_items", "pack_options")}
-        value_offset = 0
-        for game_index, observation in enumerate(observations):
-            cats = torch.from_numpy(observation["joker_values.cat"]).long()
-            nums = torch.from_numpy(observation["joker_values.num"])
-            vis = torch.from_numpy(observation["joker_values.visible"])
-            exists = torch.from_numpy(observation["joker_values.present"])
-            active = exists & vis[:, :3].all(-1)
-            if (exists & ~active).any():
-                raise UnsupportedObservation("Joker value lacks visible parent/key")
-            if ((cats[active, 0] < 0) | (cats[active, 0] > 2)).any():
-                raise UnsupportedObservation("invalid Joker parent collection")
-            for parent, name in enumerate(links):
-                indices = torch.nonzero(active & (cats[:, 0] == parent)).flatten()
-                slots = cats[indices, 1]
-                if ((slots < 0) | (slots >= lengths[game_index][name])).any():
-                    raise UnsupportedObservation(
-                        "Joker value references missing parent slot"
-                    )
-                links[name][0].extend((indices + value_offset).tolist())
-                links[name][1].extend((slots + offsets[name][game_index]).tolist())
-            value_cats.append(cats)
-            value_nums.append(nums)
-            value_vis.append(vis)
-            value_present.append(exists)
-            value_offset += len(cats)
-        cats, vals, vis, exists = (
-            torch.cat(values)
-            for values in (value_cats, value_nums, value_vis, value_present)
+            for field in ("cat", "num", "visible", "present")
         )
+        cats = cats.long()
+        owners = torch.repeat_interleave(
+            torch.arange(games),
+            torch.tensor(
+                [
+                    len(observation["joker_values.present"])
+                    for observation in observations
+                ]
+            ),
+        )
+        active = exists & vis[:, :3].all(-1)
+        if (exists & ~active).any():
+            raise UnsupportedObservation("Joker value lacks visible parent/key")
+        if ((cats[active, 0] < 0) | (cats[active, 0] > 2)).any():
+            raise UnsupportedObservation("invalid Joker parent collection")
+        links = {}
+        for parent, name in enumerate(("jokers", "shop_items", "pack_options")):
+            indices = torch.nonzero(active & (cats[:, 0] == parent)).flatten()
+            slots = cats[indices, 1]
+            game = owners[indices]
+            if ((slots < 0) | (slots >= sizes[name][game])).any():
+                raise UnsupportedObservation(
+                    "Joker value references missing parent slot"
+                )
+            links[name] = (indices, slots + starts[name][game])
         keys = cats[:, 2]
         numerical = torch.where(vis[:, 3:4] & exists[:, None], vals, 0.0)
         categorical = exists & vis[:, 3] & ((keys == 8) | (keys == 9) | (keys == 10))
@@ -283,14 +293,32 @@ class GamePolicy(nn.Module):
             lengths,
             self.joker_value_encoder.prepare(value_rows),
             *category_ids,
-            {
-                name: (
-                    torch.tensor(rows, dtype=torch.long),
-                    torch.tensor(slots, dtype=torch.long),
-                )
-                for name, (rows, slots) in links.items()
-            },
+            links,
         )
+
+    def chunk_bounds(self, observations):
+        """Contiguous (start, stop) spans whose padded batches each fit the limits.
+
+        Mirrors the padding and budget checks in ``prepare``. An observation that
+        cannot fit alone is left in its own span so ``prepare`` reports it.
+        """
+        bounds, start, peak = [], 0, {name: 0 for name in TABLES}
+        for stop, observation in enumerate(observations):
+            sizes = {name: len(observation[f"{name}.present"]) for name in TABLES}
+            candidate = {name: max(peak[name], sizes[name]) for name in TABLES}
+            tokens = len(CONTEXT) + sum(candidate.values())
+            games = stop - start + 1
+            fits = not (
+                tokens > self.limits.max_tokens
+                or games * tokens * tokens > self.limits.max_batch_attention_cells
+            )
+            if stop > start and not fits:
+                bounds.append((start, stop))
+                start, peak = stop, sizes
+            else:
+                peak = candidate
+        bounds.append((start, len(observations)))
+        return bounds
 
     def forward_batch(self, batch):
         # Empty collections have no tokens to encode. Besides wasting work,

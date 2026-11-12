@@ -7,7 +7,7 @@ from torch.utils.tensorboard import SummaryWriter
 import balatro_engine as engine
 from simulation.policy import GamePolicy
 from simulation.ppo import update_policy
-from simulation.rollout import collect_runs
+from simulation.rollout_pool import RolloutPool
 from simulation.training_config import TrainingConfig
 from simulation.training_evaluation import (
     evaluate_model,
@@ -38,11 +38,15 @@ def train(config):
         "max_consecutive_rejections": config.max_consecutive_rejections,
         "stake": getattr(engine.Stake, config.stake),
         "rewards": config.rewards,
+        "stop_at_ante_eight": config.stop_at_ante_eight,
     }
     completed = start
     save_needed = True
     iteration_seconds = final_save_seconds = 0.0
-    with SummaryWriter(config.tensorboard_log_dir) as writer:
+    with (
+        RolloutPool(config.rollout_workers, config.model, config.limits) as rollouts,
+        SummaryWriter(config.tensorboard_log_dir) as writer,
+    ):
         setup_seconds = perf_counter() - run_started
         writer.add_scalar("timing/setup_seconds", setup_seconds, start)
         try:
@@ -56,25 +60,24 @@ def train(config):
                     for index in range(config.episodes_per_update)
                 ]
                 decks = [
-                    getattr(
-                        engine.Deck,
-                        config.decks[
-                            (iteration * config.episodes_per_update + index)
-                            % len(config.decks)
-                        ],
-                    )
+                    config.decks[
+                        (iteration * config.episodes_per_update + index)
+                        % len(config.decks)
+                    ]
                     for index in range(config.episodes_per_update)
                 ]
                 rollout_started = perf_counter()
-                episodes = collect_runs(
+                episodes = rollouts.collect(
                     model,
                     seeds,
                     decks,
-                    [env_options["stake"]] * len(seeds),
+                    [config.stake] * len(seeds),
                     config.horizon,
                     config.rollout_batch_size,
                     config.max_consecutive_rejections,
                     config.rewards,
+                    seed=config.seed + iteration * config.rollout_workers,
+                    stop_at_ante_eight=config.stop_at_ante_eight,
                 )
                 rollout_seconds = perf_counter() - rollout_started
                 train_started = perf_counter()

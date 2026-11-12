@@ -1,5 +1,16 @@
+import statistics
 from dataclasses import asdict
 from math import isclose, isfinite
+
+
+def _quartiles(values):
+    if not values:
+        return 0.0, 0.0, 0.0
+    if len(values) == 1:
+        return float(values[0]), float(values[0]), float(values[0])
+    return tuple(
+        float(q) for q in statistics.quantiles(values, n=4, method="inclusive")
+    )
 
 
 def write_iteration_metrics(
@@ -37,17 +48,45 @@ def write_iteration_metrics(
     transitions = [
         transition for episode in episodes for transition in episode.transitions
     ]
-    blind_scores = [
-        transition.completed_blind_score
-        for transition in transitions
-        if transition.completed_blind_score is not None
-    ]
+    cleared_scores, death_percents = [], []
+    for episode in episodes:
+        for index, transition in enumerate(episode.transitions):
+            score = transition.completed_blind_score
+            if score is None:
+                continue
+            final = index == len(episode.transitions) - 1
+            if not (final and episode.end_reason == "loss"):
+                cleared_scores.append(score)
+                continue
+            target = transition.completed_blind_target
+            if target is None or target <= 0:
+                raise ValueError("a completed death blind must have a positive target")
+            death_percents.append(100 * score / target)
     summary = {
-        "rollout/completed_blinds": len(blind_scores),
-        "rollout/average_blind_score": (
-            sum(blind_scores) / len(blind_scores) if blind_scores else 0.0
+        "rollout/cleared_blinds": len(cleared_scores),
+        "rollout/median_cleared_blind_score": (
+            float(statistics.median(cleared_scores)) if cleared_scores else 0.0
+        ),
+        "rollout/death_blinds": len(death_percents),
+        **dict(
+            zip(
+                (
+                    "rollout/death_blind_percent_p25",
+                    "rollout/death_blind_percent_median",
+                    "rollout/death_blind_percent_p75",
+                ),
+                _quartiles(death_percents),
+            )
         ),
         "rollout/episodes": len(episodes),
+        "rollout/average_ante": sum(
+            int(episode.final_observation["run.counts"][0]) for episode in episodes
+        )
+        / len(episodes),
+        "rollout/average_round": sum(
+            int(episode.final_observation["run.counts"][1]) for episode in episodes
+        )
+        / len(episodes),
         "rollout/average_actions": accepted_commands / len(episodes),
         "rollout/accepted_commands": accepted_commands,
         "rollout/seconds": rollout_seconds,
@@ -62,7 +101,7 @@ def write_iteration_metrics(
             episode.transitions[-1].truncated for episode in episodes
         ),
         "rollout/ante_eight_rate": sum(
-            episode.end_reason == "win" for episode in episodes
+            episode.ante_eight_cleared for episode in episodes
         )
         / len(episodes),
         "rollout/average_reward": sum(transition.reward for transition in transitions)
@@ -77,20 +116,21 @@ def write_iteration_metrics(
 
 def format_iteration_summary(iteration, summary):
     """Keep console output compact; detailed metrics remain in TensorBoard."""
-    blind_score = (
-        f"{summary['rollout/average_blind_score']:,.1f}"
-        if summary["rollout/completed_blinds"]
+    death = (
+        f"{summary['rollout/death_blind_percent_median']:.1f}% of target"
+        if summary["rollout/death_blinds"]
         else "N/A"
     )
     return (
         f"Iteration {iteration} | "
         f"Games: {summary['rollout/episodes']} | "
-        f"Wins: {summary['rollout/wins']} | "
-        f"Losses: {summary['rollout/losses']} | "
+        f"Avg ante: {summary['rollout/average_ante']:.2f} | "
+        f"Avg round: {summary['rollout/average_round']:.2f} | "
         f"Truncated: {summary['rollout/truncations']} | "
         f"Ante 8: {summary['rollout/ante_eight_rate']:.1%} | "
         f"Avg reward: {summary['rollout/average_reward']:.2f} | "
-        f"Avg blind score: {blind_score} | "
+        f"Death blind: {death} | "
+        f"Cleared blinds: {summary['rollout/cleared_blinds']} | "
         f"Actions/s: {summary['rollout/actions_per_second']:.1f} | "
         f"Valid: {summary['rollout/valid_action_rate']:.1%} | "
         f"Rejected: {summary['rollout/rejected_attempts']} | "

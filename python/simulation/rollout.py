@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from simulation.decoder import ActionTrace, decode_action
@@ -20,6 +21,7 @@ class Transition:
     truncated: bool
     error: str | None
     completed_blind_score: int | None
+    completed_blind_target: int | None
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,16 @@ class Episode:
     @property
     def final_observation(self):
         return self.transitions[-1].next_observation
+
+    @property
+    def ante_eight_cleared(self):
+        # A later endless-mode loss must not erase the earlier milestone.
+        # Simultaneous loss/success flags still give loss precedence.
+        return any(
+            bool(step.next_observation["run.flags"][1])
+            and not bool(step.next_observation["run.flags"][0])
+            for step in self.transitions
+        )
 
 
 def collect_episode(model, env, seed, stochastic=True):
@@ -64,6 +76,7 @@ def collect_episode(model, env, seed, stochastic=True):
                         result.truncated,
                         result.error,
                         result.completed_blind_score,
+                        result.completed_blind_target,
                     )
                 )
                 observation = result.observation
@@ -90,7 +103,10 @@ def collect_episodes(model, env, stochastic=True):
             while env.active.any():
                 observations = env.snapshots
                 active = env.active
-                output = model(observations)
+                live = np.flatnonzero(active)
+                output = model([observations[index] for index in live]).expand(
+                    live, len(observations)
+                )
                 decoded = decode_action_batch(
                     model, output, env.games, observations, active, stochastic
                 )
@@ -123,6 +139,7 @@ def collect_episodes(model, env, stochastic=True):
                             result.truncated,
                             result.error,
                             result.completed_blind_score,
+                            result.completed_blind_target,
                         )
                     )
                 finished = [
@@ -164,6 +181,8 @@ def collect_runs(
     max_consecutive_rejections=32,
     rewards=None,
     stochastic=True,
+    *,
+    stop_at_ante_eight=True,
 ):
     from simulation.env import BatchEnv
 
@@ -181,6 +200,7 @@ def collect_runs(
             horizon,
             max_consecutive_rejections,
             rewards,
+            stop_at_ante_eight=stop_at_ante_eight,
         )
         episodes.extend(collect_episodes(model, env, stochastic))
     return episodes

@@ -1,11 +1,20 @@
 import numpy as np
 import pytest
 import torch
+from torch.distributions import Categorical
 
 import balatro_engine as engine
-from simulation.decoder import decode_action, evaluate_actions
+from simulation.decoder import (
+    ActionTrace,
+    Choice,
+    Command,
+    decode_action,
+    evaluate_actions,
+)
 from simulation.policy import GamePolicy, ModelConfig
 from simulation.policy_actions import action_kind_mask, policy_observation
+from simulation.rollout import Episode, Transition
+from simulation.training_config import TrainingConfig
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -193,9 +202,10 @@ def test_nonidentity_prefix_keeps_both_penultimate_choices(monkeypatch):
     observation = game.observe()
 
     def prefer_second_slot(rows, query):
-        logits = -torch.arange(len(rows) + 1, device=query.device, dtype=query.dtype)
+        shape = (*rows.shape[:-2], rows.shape[-2] + 1)
+        logits = -torch.arange(shape[-1], device=query.device, dtype=query.dtype)
         logits[1] = 1
-        return logits
+        return logits.expand(shape)
 
     monkeypatch.setattr(policy, "selection_logits", prefer_second_slot)
     output = forced_output(policy, observation, 16)
@@ -323,8 +333,347 @@ def test_ordered_consumable_preserves_sampled_direction_and_replays_prefixes():
     decoded = decode_action(policy, output, DirectedPair(), obs)
     assert decoded.trace.command.targets == (5, 1)
     assert [choice.prefix for choice in decoded.trace.choices[2:]] == [(), (5,), (5, 1)]
-    logs, _ = evaluate_actions(policy, output, [decoded.trace])
+    logs, entropy = evaluate_actions(policy, output, [decoded.trace])
+    scalar_logs, scalar_entropy = scalar_evaluate_actions(
+        policy, output, [decoded.trace]
+    )
+    torch.testing.assert_close(logs, scalar_logs, atol=3e-6, rtol=3e-6)
+    torch.testing.assert_close(entropy, scalar_entropy, atol=3e-6, rtol=3e-6)
     torch.testing.assert_close(logs[0], decoded.log_prob)
+
+
+def scalar_evaluate_actions(model, output, traces):
+    """Independent test oracle preserving the original per-trace replay order."""
+    logs, entropies = [], []
+    for game_index, trace in enumerate(traces):
+        query = model.query(output, game_index, trace.command.kind)
+        trace_logs, trace_entropies = [], []
+        for choice in trace.choices:
+            if choice.stage == "kind":
+                logits = output.action_logits[game_index]
+            else:
+                rows = output.objects(game_index, choice.collection)
+                if choice.stage == "source":
+                    known = torch.as_tensor(
+                        choice.source_known.copy(), device=query.device
+                    )
+                    logits = model.source_logits(rows, query, known)
+                else:
+                    logits = model.selection_logits(rows, query)
+            mask = torch.as_tensor(
+                choice.mask.copy(), dtype=torch.bool, device=logits.device
+            )
+            distribution = Categorical(logits=logits.masked_fill(~mask, float("-inf")))
+            selected = torch.tensor(choice.selected, device=query.device)
+            trace_logs.append(distribution.log_prob(selected))
+            trace_entropies.append(distribution.entropy())
+            if choice.stage != "kind" and choice.selected < len(rows):
+                query = model.history(rows[choice.selected], query)
+        logs.append(torch.stack(trace_logs).sum())
+        entropies.append(torch.stack(trace_entropies).sum())
+    return torch.stack(logs), torch.stack(entropies)
+
+
+def test_evaluate_actions_matches_scalar_reference_values_and_gradients():
+    torch.manual_seed(812)
+    policy = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    games = [playing_game(), playing_game(engine.Deck.Painted), engine.new(3)]
+    observations = [game.observe() for game in games]
+    traces = []
+    for game, observation in zip(games, observations):
+        single_output = policy([observation])
+        traces.append(decode_action(policy, single_output, game, observation).trace)
+    output = policy(observations)
+    mask_copies = [[choice.mask.copy() for choice in trace.choices] for trace in traces]
+
+    actual = evaluate_actions(policy, output, traces)
+    expected = scalar_evaluate_actions(policy, output, traces)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=2e-6, rtol=2e-6)
+    actual_loss = actual[0].sum() + actual[1].sum() * 0.13
+    expected_loss = expected[0].sum() + expected[1].sum() * 0.13
+    parameters = tuple(policy.parameters())
+    actual_grads = torch.autograd.grad(
+        actual_loss, parameters, allow_unused=True, retain_graph=True
+    )
+    expected_grads = torch.autograd.grad(expected_loss, parameters, allow_unused=True)
+    for parameter, got, want in zip(parameters, actual_grads, expected_grads):
+        assert (got is None) == (want is None), parameter.shape
+        if got is not None:
+            torch.testing.assert_close(got, want, atol=3e-6, rtol=3e-5)
+    for trace, before in zip(traces, mask_copies):
+        for choice, mask in zip(trace.choices, before):
+            np.testing.assert_array_equal(choice.mask, mask)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="MPS unavailable"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_batched_replay_scalar_reference_on_device(device, batch_size):
+    torch.manual_seed(991)
+    policy = GamePolicy(ModelConfig(16, 2, 1)).to(device).eval()
+    games = [
+        playing_game(engine.Deck.Red),
+        playing_game(engine.Deck.Painted),
+        engine.new(3),
+    ][:batch_size]
+    observations = [game.observe() for game in games]
+    traces = []
+    for game, observation in zip(games, observations):
+        with torch.no_grad():
+            solo_output = policy([observation])
+            traces.append(decode_action(policy, solo_output, game, observation).trace)
+    output = policy(observations)
+    actual = evaluate_actions(policy, output, traces)
+    expected = scalar_evaluate_actions(policy, output, traces)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=3e-6, rtol=3e-6)
+    actual_grads = torch.autograd.grad(
+        actual[0].sum() + actual[1].sum() * 0.1,
+        tuple(policy.parameters()),
+        retain_graph=True,
+        allow_unused=True,
+    )
+    expected_grads = torch.autograd.grad(
+        expected[0].sum() + expected[1].sum() * 0.1,
+        tuple(policy.parameters()),
+        allow_unused=True,
+    )
+    for got, want in zip(actual_grads, expected_grads):
+        assert (got is None) == (want is None)
+        if got is not None:
+            torch.testing.assert_close(got, want, atol=5e-6, rtol=5e-5)
+
+
+def test_public_ppo_update_matches_scalar_replay(monkeypatch):
+    from simulation import ppo
+
+    torch.manual_seed(182)
+    initial = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    games = [playing_game(), playing_game(engine.Deck.Painted)]
+    observations = [game.observe() for game in games]
+    transitions = []
+    for index, (game, observation) in enumerate(zip(games, observations)):
+        with torch.no_grad():
+            decoded = decode_action(initial, initial([observation]), game, observation)
+            value = float(initial([observation]).value[0])
+        transitions.append(
+            Transition(
+                observation,
+                observation,
+                decoded.trace,
+                float(decoded.log_prob),
+                value,
+                (-0.4 if index == 0 else 0.7),
+                True,
+                False,
+                False,
+                None,
+                None,
+                None,
+            )
+        )
+    episode = Episode(tuple(transitions), 0.2, "horizon", 2)
+    reference = GamePolicy(ModelConfig(16, 2, 1))
+    reference.load_state_dict(initial.state_dict())
+    batched = GamePolicy(ModelConfig(16, 2, 1))
+    batched.load_state_dict(initial.state_dict())
+    scalar_optimizer = torch.optim.Adam(reference.parameters(), lr=2e-4)
+    batch_optimizer = torch.optim.Adam(batched.parameters(), lr=2e-4)
+    config = TrainingConfig(
+        ppo_epochs=1,
+        minibatch_size=2,
+        entropy_coefficient=0.017,
+        model=ModelConfig(16, 2, 1),
+    )
+    monkeypatch.setattr(ppo, "evaluate_actions", scalar_evaluate_actions)
+    torch.manual_seed(777)
+    scalar_metrics = ppo.update_policy(reference, scalar_optimizer, [episode], config)
+    monkeypatch.undo()
+    torch.manual_seed(777)
+    batch_metrics = ppo.update_policy(batched, batch_optimizer, [episode], config)
+    for key in ("policy_loss", "value_loss", "entropy"):
+        assert getattr(batch_metrics, key) == pytest.approx(
+            getattr(scalar_metrics, key), abs=3e-6, rel=3e-5
+        )
+    assert batch_metrics.update_count == scalar_metrics.update_count == 1
+    for (name, expected), (_, actual) in zip(
+        reference.state_dict().items(), batched.state_dict().items()
+    ):
+        torch.testing.assert_close(actual, expected, atol=5e-6, rtol=5e-5, msg=name)
+
+
+def test_empty_collection_stop_only_synthetic_trace_matches_scalar():
+    torch.manual_seed(440)
+    policy = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    obs = engine.new(0).observe()
+    output = policy([obs])
+    kind_mask = np.zeros(18, dtype=np.bool_)
+    kind_mask[15] = True
+    trace = ActionTrace(
+        Command(15, order=()),
+        (
+            Choice("kind", "", 15, kind_mask),
+            Choice("selection", "jokers", 0, np.array([True]), ()),
+        ),
+        True,
+    )
+    actual = evaluate_actions(policy, output, [trace])
+    expected = scalar_evaluate_actions(policy, output, [trace])
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=3e-6, rtol=3e-6)
+    torch.autograd.grad(
+        actual[0].sum() + actual[1].sum(), tuple(policy.parameters()), allow_unused=True
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="MPS unavailable"
+            ),
+        ),
+    ],
+)
+def test_replay_mixed_local_stop_indices_and_empty_rows_match_gradients(device):
+    torch.manual_seed(992)
+    policy = GamePolicy(ModelConfig(16, 2, 1)).to(device).eval()
+    observations = [
+        playing_game().observe(),
+        playing_game(engine.Deck.Painted).observe(),
+        engine.new(0).observe(),
+    ]
+    traces = []
+    for length, kind, order in [
+        (8, 2, (7,)),
+        (10, 16, tuple(range(9, -1, -1))),
+        (0, 16, ()),
+    ]:
+        kind_mask = np.zeros(18, dtype=np.bool_)
+        kind_mask[kind] = True
+        choices = [Choice("kind", "", kind, kind_mask)]
+        for depth, selected in enumerate(order):
+            mask = np.ones(length + 1, dtype=np.bool_)
+            mask[list(order[:depth])] = False
+            mask[-1] = False
+            choices.append(Choice("selection", "hand", selected, mask, order[:depth]))
+        mask = np.zeros(length + 1, dtype=np.bool_)
+        mask[-1] = True
+        if kind == 2:
+            mask[0] = True  # STOP competes with another valid card choice.
+        choices.append(Choice("selection", "hand", length, mask, order))
+        command = (
+            Command(kind, targets=order) if kind == 2 else Command(kind, order=order)
+        )
+        traces.append(ActionTrace(command, tuple(choices), True))
+    output = policy(observations)
+    actual = evaluate_actions(policy, output, traces)
+    expected = scalar_evaluate_actions(policy, output, traces)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=3e-6, rtol=3e-6)
+    parameters = tuple(policy.parameters())
+    actual_grads = torch.autograd.grad(
+        actual[0].sum() + actual[1].sum() * 0.1,
+        parameters,
+        retain_graph=True,
+        allow_unused=True,
+    )
+    expected_grads = torch.autograd.grad(
+        expected[0].sum() + expected[1].sum() * 0.1, parameters, allow_unused=True
+    )
+    for got, want in zip(actual_grads, expected_grads):
+        assert (got is None) == (want is None)
+        if got is not None:
+            torch.testing.assert_close(got, want, atol=5e-6, rtol=5e-5)
+
+
+def test_replay_preserves_uncertain_source_flags_and_forced_masks():
+    torch.manual_seed(993)
+    policy = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    observation = engine.new(0, deck=engine.Deck.Magic).observe()
+    traces = []
+    for mask in [np.array([True, True]), np.array([True, False])]:
+        kind_mask = np.zeros(18, dtype=np.bool_)
+        kind_mask[11] = True
+        known = np.array([False, True])
+        mask.setflags(write=False)
+        known.setflags(write=False)
+        traces.append(
+            ActionTrace(
+                Command(11, source=0),
+                (
+                    Choice("kind", "", 11, kind_mask),
+                    Choice("source", "consumables", 0, mask, source_known=known),
+                ),
+                False,
+            )
+        )
+    output = policy([observation, observation])
+    actual = evaluate_actions(policy, output, traces)
+    expected = scalar_evaluate_actions(policy, output, traces)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want)
+    assert actual[0][1] == 0 and actual[1][1] == 0
+    left = torch.autograd.grad(
+        actual[0].sum(), policy.source_known.weight, retain_graph=True
+    )[0]
+    right = torch.autograd.grad(expected[0].sum(), policy.source_known.weight)[0]
+    torch.testing.assert_close(left, right)
+    assert left.abs().sum() > 0
+    for trace in traces:
+        np.testing.assert_array_equal(trace.choices[1].source_known, [False, True])
+        assert not trace.choices[1].mask.flags.writeable
+
+
+@pytest.mark.parametrize(
+    "mask, selected",
+    [
+        (np.zeros(9, dtype=np.bool_), 0),
+        (np.ones(8, dtype=np.bool_), 0),
+        (np.ones(9, dtype=np.bool_), 9),
+        (np.array([False] + [True] * 8), 0),
+    ],
+)
+def test_replay_rejects_invalid_saved_masks(mask, selected):
+    policy = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    observation = playing_game().observe()
+    kind_mask = np.zeros(18, dtype=np.bool_)
+    kind_mask[2] = True
+    trace = ActionTrace(
+        Command(2, targets=(0,)),
+        (
+            Choice("kind", "", 2, kind_mask),
+            Choice("selection", "hand", selected, mask),
+        ),
+        True,
+    )
+    with pytest.raises(ValueError, match="mask|distribution"):
+        evaluate_actions(policy, policy([observation]), [trace])
+
+
+def test_replay_rejects_empty_or_mismatched_batch():
+    policy = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    observation = engine.new(0).observe()
+    output = policy([observation])
+    with pytest.raises(ValueError, match="nonempty policy batch"):
+        evaluate_actions(policy, output, [])
+    trace = decode_action(policy, output, engine.new(0), observation).trace
+    with pytest.raises(ValueError, match="nonempty policy batch"):
+        evaluate_actions(policy, output, [trace, trace])
 
 
 def test_terminal_state_has_no_distribution_instead_of_nan_probabilities():

@@ -33,7 +33,7 @@ def test_seeded_baseline_traverses_full_game_boundaries_with_retained_snapshots(
         if result.observation["run.cat"][0] != 1:
             break
     assert result.observation["run.cat"][0] == 2
-    assert result.reward == pytest.approx(1.0)
+    assert result.reward == pytest.approx(10.0)
     assert not result.terminated
     assert env.step(Command(7, source=0)).observation["run.cat"][0] == 3
     assert env.step(Command(13)).observation["run.cat"][0] == 2
@@ -64,6 +64,9 @@ def test_completed_blind_score_includes_final_hand_once(seed, final_score):
     result = env.step(Command(2, targets=tuple(range(5))))
     assert result.completed_blind_score == final_score
     assert type(result.completed_blind_score) is int
+    assert result.completed_blind_target == env.game.blind_target
+    assert type(result.completed_blind_target) is int
+    assert result.completed_blind_target > 0
     assert not result.observation["blind.visible"].any()
     if not result.terminated:
         # Shop actions retain the engine's last score, but must not count it again.
@@ -92,7 +95,9 @@ def test_immediate_blind_loss_counts_zero_score_not_a_missing_score():
     after["run.flags"][0] = True
     state = EpisodeState(10, 3, RewardConfig())
     state.reset(before)
-    result = state.finish(after, True, None, command_kind=0, blind_score=0)
+    result = state.finish(
+        after, True, None, command_kind=0, blind_score=0, blind_target=1
+    )
     assert result.terminated and result.completed_blind_score == 0
 
 
@@ -122,11 +127,13 @@ def test_episode_outcomes_are_terminal_even_at_the_horizon(horizon, lost, won, r
     after["run.flags"][:2] = [lost, won]
     state = EpisodeState(horizon, 3, RewardConfig())
     state.reset(before)
-    result = state.finish(after, True, None, command_kind=0, blind_score=0)
+    result = state.finish(
+        after, True, None, command_kind=0, blind_score=0, blind_target=1
+    )
     assert result.terminated and not result.truncated
     assert result.end_reason == reason and state.done
     assert state.accepted_commands == 1
-    assert result.reward == pytest.approx(25.0 if reason == "win" else -25.0)
+    assert result.reward == pytest.approx(250.0 if reason == "win" else -25.0)
     assert not before["run.flags"][:2].any()
     state.reset(before)
     assert not state.done and state.accepted_commands == 0
@@ -298,12 +305,12 @@ def test_rewards_use_public_round_success_and_loss_facts_only():
     after = {key: value.copy() for key, value in before.items()}
     after["run.counts"][1] += 2
     after["run.flags"][1] = True
-    assert transition_reward(before, after, True) == pytest.approx(27.0)
+    assert transition_reward(before, after, True) == pytest.approx(270.0)
     assert transition_reward(after, after, True) == 0
     assert transition_reward(before, after, False) == -0.1
     assert transition_reward(
         before, after, True, RewardConfig(cleared_blind=3)
-    ) == pytest.approx(31.0)
+    ) == pytest.approx(256.0)
 
 
 class WinningGame:
@@ -341,12 +348,62 @@ def test_success_stops_single_rollout_without_bootstrapping_or_advancing_endless
     assert episode.accepted_commands == 1 and len(episode.transitions) == 1
     assert episode.bootstrap_value == 0
     assert episode.transitions[-1].terminated and not episode.transitions[-1].truncated
-    assert episode.transitions[-1].reward == pytest.approx(25.0)
+    assert episode.transitions[-1].reward == pytest.approx(250.0)
     assert episode.final_observation["run.flags"][1]
     assert not episode.final_observation["run.flags"][0]
     assert env.game.decision_point != 5  # Python success does not terminate Rust.
     with pytest.raises(RuntimeError, match="reset"):
         env.step(Command(16, order=tuple(range(8))))
+
+
+@pytest.mark.parametrize(
+    "horizon, lost, expected_reason",
+    [(2, False, None), (1, False, "horizon"), (2, True, "loss"), (1, True, "loss")],
+)
+def test_endless_milestone_respects_loss_and_external_cutoffs(
+    horizon, lost, expected_reason
+):
+    before = engine.new(0).observe()
+    after = {key: value.copy() for key, value in before.items()}
+    after["run.flags"][:2] = [lost, True]
+    state = EpisodeState(horizon, 3, RewardConfig(), stop_at_ante_eight=False)
+    state.reset(before)
+    result = state.finish(after, True, None, 0, 0, 1)
+    assert result.end_reason == expected_reason
+    assert result.terminated == lost
+    assert result.truncated == (expected_reason == "horizon")
+    assert state.done == (expected_reason is not None)
+    assert result.reward == (-25.0 if lost else 250.0)
+
+
+def test_endless_single_rollout_keeps_milestone_and_bootstraps_at_horizon():
+    torch.manual_seed(17)
+    policy = selecting_model()
+    env = WinningEnv(horizon=3, stop_at_ante_eight=False)
+    episode = collect_episode(policy, env, 0, stochastic=False)
+    assert episode.end_reason == "horizon" and episode.accepted_commands == 3
+    assert episode.ante_eight_cleared
+    assert episode.transitions[0].reward == 250.0
+    assert sum(step.reward for step in episode.transitions) == 250.0
+    assert not any(step.terminated for step in episode.transitions)
+    assert episode.transitions[-1].truncated
+    with torch.no_grad():
+        expected = float(policy([episode.final_observation]).value[0])
+    assert episode.bootstrap_value == pytest.approx(expected)
+    assert env.state.stop_at_ante_eight is False
+    env.reset(1)
+    assert not env.done and env.state.stop_at_ante_eight is False
+
+
+def test_endless_ante_eight_reward_is_paid_once_before_later_loss():
+    before = engine.new(0).observe()
+    cleared = {key: value.copy() for key, value in before.items()}
+    cleared["run.flags"][1] = True
+    lost = {key: value.copy() for key, value in cleared.items()}
+    lost["run.flags"][0] = True
+    assert transition_reward(before, cleared, True) == 250.0
+    assert transition_reward(cleared, cleared, True) == 0.0
+    assert transition_reward(cleared, lost, True) == -25.0
 
 
 def test_same_policy_decoder_traverses_play_shop_pack_and_terminal_boundaries():

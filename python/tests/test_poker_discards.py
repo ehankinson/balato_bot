@@ -9,16 +9,12 @@ from core.enums import HandAction, PokerHand
 from core.models import Card, Deck, GameState
 
 
-FIXTURE_PATH = (
-    Path(__file__).parent / "fixtures" / "poker_discard_rollouts.json"
-)
+FIXTURE_PATH = Path(__file__).parent / "fixtures" / "poker_discard_rollouts.json"
 # This fixture was recorded from _generate_discard_table_python_reference
 # before the public generate_discard_table function was switched to Rust.
 SEEDS = tuple(range(1000, 1008))
 DISCARD_HANDS = tuple(
-    poker_hand
-    for poker_hand in PokerHand
-    if poker_hand != PokerHand.HIGH_CARD
+    poker_hand for poker_hand in PokerHand if poker_hand != PokerHand.HIGH_CARD
 )
 
 
@@ -27,9 +23,7 @@ def _card_data(card: Card) -> list[int]:
 
 
 def _discard_mask(hand: list[Card], discard: list[Card]) -> int:
-    return sum(
-        1 << index for index, card in enumerate(hand) if card in discard
-    )
+    return sum(1 << index for index, card in enumerate(hand) if card in discard)
 
 
 def _normalize_table(
@@ -56,14 +50,12 @@ def _assert_table(
         DISCARD_HANDS, actual, expected, strict=True
     ):
         actual_value, actual_probability, actual_discard_mask = actual_row
-        expected_value, expected_probability, expected_discard_mask = (
-            expected_row
-        )
+        expected_value, expected_probability, expected_discard_mask = expected_row
 
         assert actual_value == expected_value, poker_hand.name
-        assert actual_probability == pytest.approx(
-            expected_probability, abs=1e-12
-        ), poker_hand.name
+        assert actual_probability == pytest.approx(expected_probability, abs=1e-12), (
+            poker_hand.name
+        )
         assert actual_discard_mask == expected_discard_mask, poker_hand.name
 
 

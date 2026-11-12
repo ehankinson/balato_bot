@@ -448,13 +448,37 @@ def test_winning_batch_slot_stops_and_zero_bootstraps_while_other_slots_continue
     assert won.end_reason == "win" and won.accepted_commands == 1
     assert len(won.transitions) == 1 and won.bootstrap_value == 0
     assert won.transitions[-1].terminated and not won.transitions[-1].truncated
-    assert won.transitions[-1].reward == pytest.approx(25.0)
+    assert won.transitions[-1].reward == pytest.approx(250.0)
     assert won.final_observation["run.flags"][1]
     assert not won.final_observation["run.flags"][0]
     assert cutoff.end_reason == "horizon" and cutoff.accepted_commands == 3
     assert not env.active.any()
     with pytest.raises(RuntimeError, match="reset"):
         env.step(pack_commands([Command(15, order=()), None]))
+
+
+def test_endless_batch_keeps_winning_slot_active_and_counts_milestone_once():
+    torch.manual_seed(17)
+    policy = baseline()
+    env = BatchEnv([0, 1], horizon=3, stop_at_ante_eight=False)
+    env.games = WinningBatch(env.games)
+    won, other = collect_episodes(policy, env, stochastic=False)
+    assert won.ante_eight_cleared and not other.ante_eight_cleared
+    assert won.transitions[0].reward == 250.0
+    for episode in (won, other):
+        assert episode.end_reason == "horizon" and episode.accepted_commands == 3
+        assert not any(step.terminated for step in episode.transitions)
+        assert episode.transitions[-1].truncated
+        with torch.no_grad():
+            expected = float(policy([episode.final_observation]).value[0])
+        assert episode.bootstrap_value == pytest.approx(expected)
+    assert sum(step.reward for step in won.transitions) == 250.0
+    assert not env.active.any()
+    env.reset([0], [2])
+    assert env.active.tolist() == [True, False]
+    assert env.states[0].stop_at_ante_eight is False
+    result = env.step(pack_commands([Command(0, source=0), None])).results[0]
+    assert not result.terminated and not result.truncated
 
 
 class UncertainRejection:
@@ -550,3 +574,26 @@ def test_explicit_prepare_transfer_forward_matches_the_public_model_path():
     torch.testing.assert_close(output.action_logits, expected.action_logits)
     torch.testing.assert_close(output.value, expected.value)
     assert prepared.features["hand"].values.device.type == "cpu"
+
+
+def test_expanded_output_keeps_live_rows_and_zeroes_idle_slots():
+    env = BatchEnv(
+        [0, 1, 2], decks=[engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted]
+    )
+    model = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    live = np.array([0, 2])
+    with torch.no_grad():
+        live_output = model([env.snapshots[index] for index in live])
+        expanded = live_output.expand(live, 3)
+    torch.testing.assert_close(expanded.state[live], live_output.state)
+    torch.testing.assert_close(expanded.action_logits[live], live_output.action_logits)
+    torch.testing.assert_close(expanded.value[live], live_output.value)
+    assert not expanded.state[1].any()
+    assert not expanded.action_logits[1].any()
+    assert expanded.value[1].item() == 0
+    assert expanded.lengths[0] == live_output.lengths[0]
+    assert expanded.lengths[1] == {name: 0 for name in live_output.lengths[0]}
+    assert expanded.objects(1, "hand").shape[0] == 0
+    for name, rows in live_output.rows.items():
+        torch.testing.assert_close(expanded.rows[name][live], rows)
+        assert not expanded.rows[name][1].any()

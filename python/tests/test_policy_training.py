@@ -1,3 +1,4 @@
+import itertools
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -10,10 +11,10 @@ from simulation.encoder import (
     TABLES,
     ResourceLimits,
     UnsupportedObservation,
-    tensor_observation,
+    tensor_observations,
 )
 from simulation.policy import GamePolicy, ModelConfig
-from simulation.ppo import compute_gae
+from simulation.ppo import compute_gae, update_policy
 from simulation.reward import transition_reward
 from simulation.rollout import Episode
 from simulation.training_config import TrainingConfig
@@ -340,13 +341,39 @@ def test_roles_and_positions_participate_and_poker_counts_are_attached():
 
 def test_adapter_keeps_categorical_dtype_and_does_not_retransform_rust_floats():
     obs = observation()
-    rows = tensor_observation(obs)
+    rows, lengths = tensor_observations([obs])
     assert rows["hand"].cat.dtype == torch.int32
     assert rows["hand"].cat.data_ptr() == obs["hand.cat"].ctypes.data
     np.testing.assert_array_equal(rows["hand"].num.numpy(), obs["hand.num"])
     assert rows["deck_catalogue"].num[0, -1] == pytest.approx(
         np.log1p(obs["deck_multiplicity"][0])
     )
+    assert lengths == [
+        {name: len(obs[f"{name}.present"]) for name in TABLES}
+        | {"run": 1, "blind": 1, "shop": 1, "pack": 1}
+    ]
+
+
+def test_batched_adapter_concatenates_games_in_order():
+    first, second = observation(hand_size=8), observation(hand_size=3)
+    batched, lengths = tensor_observations([first, second])
+    single_first, _ = tensor_observations([first])
+    single_second, _ = tensor_observations([second])
+    assert lengths[0]["hand"] == 8 and lengths[1]["hand"] == 3
+    for name in TABLES:
+        for field in ("cat", "num", "flags", "visible", "present"):
+            torch.testing.assert_close(
+                getattr(batched[name], field),
+                torch.cat(
+                    [
+                        getattr(single_first[name], field),
+                        getattr(single_second[name], field),
+                    ]
+                ),
+            )
+    for name in ("run", "blind", "shop", "pack"):
+        assert batched[name].cat.shape[0] == 2
+        torch.testing.assert_close(batched["run"].num[1], single_second["run"].num[0])
 
 
 @pytest.mark.parametrize(
@@ -411,3 +438,79 @@ def test_joker_tooltip_values_remain_associated_with_their_feature_keys():
     assert not torch.allclose(
         policy([obs]).objects(0, "jokers"), policy([swapped]).objects(0, "jokers")
     )
+
+
+def padded_tokens(observations):
+    from simulation.encoder import CONTEXT
+
+    peak = {
+        name: max(len(o[f"{name}.present"]) for o in observations) for name in TABLES
+    }
+    return len(CONTEXT) + sum(peak.values())
+
+
+def test_chunk_bounds_cover_the_batch_and_each_chunk_fits_the_limits():
+    observations = [observation(hand_size=size) for size in (1, 8, 2, 8, 3, 6, 8, 4)]
+    cells = padded_tokens(observations) ** 2 * 3
+    policy = GamePolicy(
+        ModelConfig(16, 2, 1), ResourceLimits(max_batch_attention_cells=cells)
+    ).eval()
+    bounds = policy.chunk_bounds(observations)
+    assert len(bounds) > 1
+    assert bounds[0][0] == 0 and bounds[-1][1] == len(observations)
+    assert all(a[1] == b[0] for a, b in itertools.pairwise(bounds))
+    for start, stop in bounds:
+        chunk = observations[start:stop]
+        assert len(chunk) * padded_tokens(chunk) ** 2 <= cells
+        policy.prepare(chunk)
+    with pytest.raises(UnsupportedObservation):
+        policy.prepare(observations)
+
+
+def test_chunk_bounds_leave_a_single_oversized_observation_for_prepare_to_reject():
+    observations = [observation(hand_size=8), observation(hand_size=8)]
+    policy = GamePolicy(
+        ModelConfig(16, 2, 1), ResourceLimits(max_batch_attention_cells=1)
+    ).eval()
+    assert policy.chunk_bounds(observations) == [(0, 1), (1, 2)]
+    with pytest.raises(UnsupportedObservation):
+        policy.prepare(observations[:1])
+
+
+def test_chunked_ppo_update_matches_the_unchunked_update():
+    from simulation.rollout import collect_runs
+
+    base = model()
+    episodes = collect_runs(
+        base,
+        [0, 1, 2, 3],
+        [engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted, engine.Deck.Red],
+        [engine.Stake.White] * 4,
+        horizon=6,
+        batch_size=2,
+    )
+    observations = [t.observation for e in episodes for t in e.transitions]
+    cells = padded_tokens(observations) ** 2 * 3
+    config = TrainingConfig(
+        ppo_epochs=2, minibatch_size=len(observations), learning_rate=0.1
+    )
+
+    def update(limits):
+        policy = deepcopy(base)
+        policy.limits = limits
+        # SGD keeps float noise in near-zero gradients from being amplified by Adam.
+        optimizer = torch.optim.SGD(policy.parameters(), lr=config.learning_rate)
+        torch.manual_seed(11)
+        metrics = update_policy(policy, optimizer, episodes, config)
+        return policy, metrics
+
+    unchunked, expected = update(ResourceLimits())
+    chunked, actual = update(ResourceLimits(max_batch_attention_cells=cells))
+    assert len(unchunked.chunk_bounds(observations)) == 1
+    assert len(chunked.chunk_bounds(observations)) > 1
+    assert actual.update_count == expected.update_count
+    assert actual.policy_loss == pytest.approx(expected.policy_loss, abs=1e-5)
+    assert actual.value_loss == pytest.approx(expected.value_loss, abs=1e-5)
+    assert actual.entropy == pytest.approx(expected.entropy, abs=1e-5)
+    for left, right in zip(unchunked.parameters(), chunked.parameters(), strict=True):
+        torch.testing.assert_close(left, right, atol=1e-5, rtol=1e-4)

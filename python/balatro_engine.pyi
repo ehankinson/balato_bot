@@ -174,6 +174,10 @@ class Game:
         """Exact current/last blind score; zero until play and on starting a new blind."""
         ...
     @property
+    def blind_target(self) -> int:
+        """Exact chips required for the current or most recently played blind."""
+        ...
+    @property
     def blind_index(self) -> int | None: ...
     @property
     def decision_point(self) -> int: ...
@@ -219,6 +223,8 @@ class BatchStepResult(TypedDict):
     phases: NDArray[np.int32]
     # uint64[N], current/last score for every slot, even idle/rejected or observe=False.
     blind_scores: NDArray[np.uint64]
+    # uint64[N], exact chips required for every slot's current or most recent blind.
+    blind_targets: NDArray[np.uint64]
     errors: list[str | None]
     observations: BatchArrays | None
     timings: NotRequired[dict[str, float]]

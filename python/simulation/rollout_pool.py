@@ -1,0 +1,162 @@
+"""Process-parallel rollout shards. Each worker owns a CPU policy copy and Rust batch."""
+
+import itertools
+import signal
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import torch
+
+import balatro_engine as engine
+from simulation.policy import GamePolicy
+from simulation.rollout import collect_runs
+
+_worker_policy = None
+
+
+def _initialize_worker(model_config, limits):
+    global _worker_poliyc
+    # The parent owns interruption and shuts workers down through the pool.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    torch.set_num_threads(1)
+    _worker_policy = GamePolicy(model_config, limits).eval()
+
+
+def _collect(
+    model,
+    seed,
+    seeds,
+    decks,
+    stakes,
+    horizon,
+    batch_size,
+    max_consecutive_rejections,
+    rewards,
+    stop_at_ante_eight,
+):
+    torch.manual_seed(seed)
+    return collect_runs(
+        model,
+        seeds,
+        [getattr(engine.Deck, name) for name in decks],
+        [getattr(engine.Stake, name) for name in stakes],
+        horizon,
+        batch_size,
+        max_consecutive_rejections,
+        rewards,
+        stop_at_ante_eight=stop_at_ante_eight,
+    )
+
+
+def _collect_shard(
+    state_dict,
+    seed,
+    seeds,
+    decks,
+    stakes,
+    horizon,
+    batch_size,
+    max_consecutive_rejections,
+    rewards,
+    stop_at_ante_eight,
+):
+    _worker_policy.load_state_dict(state_dict, strict=True)
+    return _collect(
+        _worker_policy,
+        seed,
+        seeds,
+        decks,
+        stakes,
+        horizon,
+        batch_size,
+        max_consecutive_rejections,
+        rewards,
+        stop_at_ante_eight,
+    )
+
+
+class RolloutPool:
+    """Collect games across workers while returning episodes in game order.
+
+    Deck and stake names are resolved inside each process because engine enums
+    cannot be pickled. With one worker, collection stays in the calling process.
+    """
+
+    def __init__(self, workers, model_config, limits):
+        if workers <= 0:
+            raise ValueError("rollout workers must be positive")
+        self.workers = workers
+        self._executor = (
+            ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=get_context("spawn"),
+                initializer=_initialize_worker,
+                initargs=(model_config, limits),
+            )
+            if workers > 1
+            else None
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+    def close(self):
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
+
+    def collect(
+        self,
+        model,
+        seeds,
+        decks,
+        stakes,
+        horizon,
+        batch_size,
+        max_consecutive_rejections,
+        rewards,
+        seed,
+        *,
+        stop_at_ante_eight=True,
+    ):
+        """Shard contiguous games; shard i samples with torch seed ``seed + i``."""
+        if self.workers == 1:
+            return _collect(
+                model,
+                seed,
+                seeds,
+                decks,
+                stakes,
+                horizon,
+                batch_size,
+                max_consecutive_rejections,
+                rewards,
+                stop_at_ante_eight,
+            )
+        if self._executor is None:
+            raise RuntimeError("rollout pool is closed")
+        count = min(self.workers, len(seeds))
+        if count == 0:
+            return []
+        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        bounds = [len(seeds) * index // count for index in range(count + 1)]
+        futures = [
+            self._executor.submit(
+                _collect_shard,
+                state,
+                seed + shard,
+                seeds[start:stop],
+                decks[start:stop],
+                stakes[start:stop],
+                horizon,
+                batch_size,
+                max_consecutive_rejections,
+                rewards,
+                stop_at_ante_eight,
+            )
+            for shard, (start, stop) in enumerate(itertools.pairwise(bounds))
+        ]
+        return [episode for future in futures for episode in future.result()]

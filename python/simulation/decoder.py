@@ -209,31 +209,109 @@ def decode_action(model, output, game, observation, stochastic=True, game_index=
     )
 
 
+def _replay_distribution(logits, choices, lengths):
+    """Pad saved masks, relocating each selection's local STOP to the last column."""
+    mask = np.zeros(tuple(logits.shape), dtype=np.bool_)
+    selected = []
+    for index, (choice, length) in enumerate(zip(choices, lengths)):
+        selection = choice.stage == "selection"
+        expected = length + int(selection)
+        if choice.mask.shape != (expected,) or not choice.mask.any():
+            raise ValueError("empty or mismatched conditional action distribution")
+        if not 0 <= choice.selected < expected or not choice.mask[choice.selected]:
+            raise ValueError("recorded choice is outside its saved action mask")
+        mask[index, :length] = choice.mask[:length]
+        if selection:
+            mask[index, -1] = choice.mask[-1]
+        selected.append(
+            logits.shape[1] - 1
+            if selection and choice.selected == length
+            else choice.selected
+        )
+    distribution = Categorical(
+        logits=logits.masked_fill(
+            ~torch.tensor(mask, device=logits.device), float("-inf")
+        )
+    )
+    tokens = torch.tensor(selected, device=logits.device)
+    return distribution.log_prob(tokens), distribution.entropy()
+
+
 def evaluate_actions(model, output, traces):
-    """Teacher-force the actual latent selection sequence with its saved masks."""
-    logs, entropies = [], []
-    for game_index, trace in enumerate(traces):
-        query = model.query(output, game_index, trace.command.kind)
-        log_parts, entropy_parts = [], []
-        for choice in trace.choices:
-            if choice.stage == "kind":
-                logits = output.action_logits[game_index]
+    """Replay saved choices together at each conditional depth, preserving history."""
+    count = len(traces)
+    if not count or count != output.action_logits.shape[0]:
+        raise ValueError("action traces must match a nonempty policy batch")
+    if any(
+        not trace.choices
+        or trace.choices[0].stage != "kind"
+        or trace.choices[0].selected != trace.command.kind
+        for trace in traces
+    ):
+        raise ValueError("action trace must start with its recorded command kind")
+    device = output.state.device
+    kinds = torch.tensor([trace.command.kind for trace in traces], device=device)
+    query = model.query(output, torch.arange(count, device=device), kinds)
+    kind_logs, kind_entropies = _replay_distribution(
+        output.action_logits,
+        [trace.choices[0] for trace in traces],
+        [output.action_logits.shape[1]] * count,
+    )
+    log_parts, entropy_parts = [kind_logs], [kind_entropies]
+    for depth in range(1, max(len(trace.choices) for trace in traces)):
+        groups = {}
+        for slot, trace in enumerate(traces):
+            if depth < len(trace.choices):
+                choice = trace.choices[depth]
+                if choice.stage not in {"source", "selection"}:
+                    raise ValueError("unexpected conditional choice stage")
+                groups.setdefault((choice.stage, choice.collection), []).append(slot)
+        step_logs = output.value.new_zeros(count)
+        step_entropies = output.value.new_zeros(count)
+        for (stage, collection), slots in groups.items():
+            choices = [traces[slot].choices[depth] for slot in slots]
+            lengths = [output.lengths[slot][collection] for slot in slots]
+            width = max(lengths)
+            indices = torch.tensor(slots, device=device)
+            rows = output.rows[collection][indices, :width]
+            group_query = query[indices]
+            if stage == "source":
+                known = np.zeros((len(slots), width), dtype=np.bool_)
+                for index, (choice, length) in enumerate(zip(choices, lengths)):
+                    if choice.source_known is None or choice.source_known.shape != (
+                        length,
+                    ):
+                        raise ValueError(
+                            "source choice lacks matching saved certainty flags"
+                        )
+                    known[index, :length] = choice.source_known
+                logits = model.source_logits(
+                    rows, group_query, torch.tensor(known, device=device)
+                )
             else:
-                rows = output.objects(game_index, choice.collection)
-                if choice.stage == "source":
-                    known = torch.tensor(choice.source_known, device=query.device)
-                    logits = model.source_logits(rows, query, known)
-                else:
-                    logits = model.selection_logits(rows, query)
-            distribution = _distribution(logits, choice.mask)
-            token = torch.tensor(choice.selected, device=query.device)
-            log_parts.append(distribution.log_prob(token))
-            entropy_parts.append(distribution.entropy())
-            if choice.stage != "kind" and choice.selected < len(rows):
-                query = model.history(rows[choice.selected], query)
-        logs.append(torch.stack(log_parts).sum())
-        entropies.append(torch.stack(entropy_parts).sum())
-    return torch.stack(logs), torch.stack(entropies)
+                logits = model.selection_logits(rows, group_query)
+            logs, entropies = _replay_distribution(logits, choices, lengths)
+            step_logs = step_logs.index_copy(0, indices, logs)
+            step_entropies = step_entropies.index_copy(0, indices, entropies)
+            # STOP has no object/history update. Finished traces need no further
+            # recurrent work, and never acquire probabilities from padded steps.
+            continuing = [
+                index
+                for index, (slot, choice, length) in enumerate(
+                    zip(slots, choices, lengths)
+                )
+                if choice.selected < length and depth + 1 < len(traces[slot].choices)
+            ]
+            if continuing:
+                local = torch.tensor(continuing, device=device)
+                selected = torch.tensor(
+                    [choices[index].selected for index in continuing], device=device
+                )
+                updated = model.history(rows[local, selected], group_query[local])
+                query = query.index_copy(0, indices[local], updated)
+        log_parts.append(step_logs)
+        entropy_parts.append(step_entropies)
+    return torch.stack(log_parts, -1).sum(-1), torch.stack(entropy_parts, -1).sum(-1)
 
 
 @dataclass

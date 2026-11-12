@@ -76,15 +76,22 @@ def assert_schema(observation):
     expected = {}
     for name, (cat, num, flags) in TABLES.items():
         rows = len(observation[f"{name}.present"])
-        expected.update({
-            f"{name}.cat": (np.int32, (rows, cat)),
-            f"{name}.num": (np.float32, (rows, num)),
-            f"{name}.flags": (np.bool_, (rows, flags)),
-            f"{name}.present": (np.bool_, (rows,)),
-            f"{name}.visible": (np.bool_, (rows, cat + num + flags)),
-        })
-    expected.update({key: (dtype, (length,)) for key, (dtype, length) in VECTORS.items()})
-    expected["deck_multiplicity"] = (np.int64, (len(observation["deck_catalogue.present"]),))
+        expected.update(
+            {
+                f"{name}.cat": (np.int32, (rows, cat)),
+                f"{name}.num": (np.float32, (rows, num)),
+                f"{name}.flags": (np.bool_, (rows, flags)),
+                f"{name}.present": (np.bool_, (rows,)),
+                f"{name}.visible": (np.bool_, (rows, cat + num + flags)),
+            }
+        )
+    expected.update(
+        {key: (dtype, (length,)) for key, (dtype, length) in VECTORS.items()}
+    )
+    expected["deck_multiplicity"] = (
+        np.int64,
+        (len(observation["deck_catalogue.present"]),),
+    )
     expected["poker_hand_counts"] = (np.int64, (12, 2))
     assert observation.keys() == expected.keys()
     for key, (dtype, shape) in expected.items():
@@ -131,14 +138,19 @@ def test_complete_schema_at_every_supported_decision_boundary(phase):
 
 
 # Fixed seeded public trajectories, with no private state construction.
-@pytest.mark.parametrize("seed,slot,kind,has_hand", [
-    (0, 0, 2, False),   # Celestial
-    (0, 1, 0, False),   # Standard
-    (4, 0, 3, False),   # Buffoon
-    (79, 1, 1, True),   # Arcana
-    (270, 0, 4, True),  # Spectral
-])
-def test_all_pack_kinds_have_separate_offers_and_clear_temporary_sections(seed, slot, kind, has_hand):
+@pytest.mark.parametrize(
+    "seed,slot,kind,has_hand",
+    [
+        (0, 0, 2, False),  # Celestial
+        (0, 1, 0, False),  # Standard
+        (4, 0, 3, False),  # Buffoon
+        (79, 1, 1, True),  # Arcana
+        (270, 0, 4, True),  # Spectral
+    ],
+)
+def test_all_pack_kinds_have_separate_offers_and_clear_temporary_sections(
+    seed, slot, kind, has_hand
+):
     game = finished_blind(seed)
     assert game.apply_action(engine.Action.BuyPack, source=slot) == 3
     observation = game.observe()
@@ -208,11 +220,22 @@ def test_constraints_have_typed_owned_arrays_and_refine_selection_prefixes():
     action = engine.Action.PlayCards
     constraints = game.action_constraints(action)
     assert set(constraints) == {
-        "source_mask", "source_known", "target_collection", "target_mask", "required_targets",
-        "count_mask", "ordered", "permutation_collection", "can_submit",
+        "source_mask",
+        "source_known",
+        "target_collection",
+        "target_mask",
+        "required_targets",
+        "count_mask",
+        "ordered",
+        "permutation_collection",
+        "can_submit",
     }
     for key, array in constraints.items():
-        assert array.dtype == (np.int32 if key in {"target_collection", "permutation_collection"} else np.bool_)
+        assert array.dtype == (
+            np.int32
+            if key in {"target_collection", "permutation_collection"}
+            else np.bool_
+        )
         assert array.ndim == 1 and array.flags.c_contiguous
     assert constraints["target_collection"].tolist() == [1]
     assert constraints["source_mask"].shape == (0,)
@@ -279,8 +302,11 @@ def test_pack_consumable_sources_and_targets_use_separate_collections():
     action = engine.Action.UsePackConsumable
     before = game.observe()
     sources = game.action_constraints(action)["source_mask"]
-    source = next(int(i) for i in np.flatnonzero(sources)
-                  if game.action_constraints(action, source=int(i))["target_mask"].size)
+    source = next(
+        int(i)
+        for i in np.flatnonzero(sources)
+        if game.action_constraints(action, source=int(i))["target_mask"].size
+    )
     prefix = []
     while True:
         constraints = game.selection_constraints(action, indices(prefix), source=source)
@@ -299,7 +325,9 @@ def test_owned_consumable_source_masks_and_no_target_commands():
     assert not game.action_constraints(engine.Action.UseConsumable)["source_mask"].any()
     game.apply_action(engine.Action.BuyPack, source=0)
     sources = game.action_constraints(engine.Action.UsePackConsumable)["source_mask"]
-    game.apply_action(engine.Action.UsePackConsumable, source=int(np.flatnonzero(sources)[0]))
+    game.apply_action(
+        engine.Action.UsePackConsumable, source=int(np.flatnonzero(sources)[0])
+    )
     constraints = game.action_constraints(engine.Action.UseConsumable, source=0)
     assert constraints["source_mask"].tolist() == [True, True]
     assert constraints["can_submit"][0]
@@ -352,12 +380,22 @@ def test_action_kind_requires_semantic_enum_without_coercion(action):
 
 def bad_payloads():
     return [
-        [0], (0,), True, 0, "0", np.int32(0),
-        np.array([0], dtype=np.int64), np.array([0], dtype=np.uint32),
-        np.array([0.0], dtype=np.float32), np.array([False]),
-        np.array([0], dtype=object), np.array([0], dtype=">i4"),
-        np.array(0, dtype=np.int32), np.array([[0]], dtype=np.int32),
-        np.arange(8, dtype=np.int32)[::2], np.arange(4, dtype=np.int32)[::-1],
+        [0],
+        (0,),
+        True,
+        0,
+        "0",
+        np.int32(0),
+        np.array([0], dtype=np.int64),
+        np.array([0], dtype=np.uint32),
+        np.array([0.0], dtype=np.float32),
+        np.array([False]),
+        np.array([0], dtype=object),
+        np.array([0], dtype=">i4"),
+        np.array(0, dtype=np.int32),
+        np.array([[0]], dtype=np.int32),
+        np.arange(8, dtype=np.int32)[::2],
+        np.arange(4, dtype=np.int32)[::-1],
         np.ndarray((1,), dtype=np.int32, buffer=bytearray(5), offset=1),
         indices([-1]),
     ]
@@ -365,7 +403,9 @@ def bad_payloads():
 
 @pytest.mark.parametrize("payload", bad_payloads())
 @pytest.mark.parametrize("route", ["targets", "order", "prefix"])
-def test_array_inputs_reject_wrong_types_layout_and_negative_indices_atomically(payload, route):
+def test_array_inputs_reject_wrong_types_layout_and_negative_indices_atomically(
+    payload, route
+):
     game = playing_game()
     before = game.observe()
     with pytest.raises((TypeError, ValueError)):

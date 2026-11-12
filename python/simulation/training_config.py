@@ -13,9 +13,11 @@ class TrainingConfig:
     iterations: int = 1000
     episodes_per_update: int = 4
     rollout_batch_size: int = 16
+    rollout_workers: int = 1
     ppo_epochs: int = 4
     minibatch_size: int = 16
     horizon: int = 4096
+    stop_at_ante_eight: bool = True
     max_consecutive_rejections: int = 32
     learning_rate: float = 3e-4
     clip_ratio: float = 0.2
@@ -43,6 +45,7 @@ class TrainingConfig:
             "iterations",
             "episodes_per_update",
             "rollout_batch_size",
+            "rollout_workers",
             "ppo_epochs",
             "minibatch_size",
             "horizon",

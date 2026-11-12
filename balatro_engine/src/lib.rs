@@ -75,6 +75,12 @@ impl PyGame {
         self.game.state().blind.chips_scored
     }
 
+    /// Exact chips required to beat the current or most recently played blind.
+    #[getter]
+    fn blind_target(&self) -> u64 {
+        self.game.state().blind.score_requirement
+    }
+
     #[getter]
     fn blind_index(&self) -> Option<u8> {
         (self.game.decision_point() == crate::core::game::DecisionPoint::BlindSelection).then(
@@ -122,6 +128,15 @@ mod tests {
             assert_eq!(game.blind_score(), score);
             assert_eq!(game.blind_score(), score);
             assert_eq!(game.game.state.blind.chips_scored, score);
+        }
+    }
+
+    #[test]
+    fn blind_target_preserves_the_exact_requirement() {
+        let mut game = new(0, core::enums::Decks::Red, core::enums::Stakes::White);
+        for target in [0, 1, (1 << 53) + 1, u64::MAX] {
+            game.game.state.blind.score_requirement = target;
+            assert_eq!(game.blind_target(), target);
         }
     }
 }

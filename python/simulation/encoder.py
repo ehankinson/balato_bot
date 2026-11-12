@@ -76,7 +76,7 @@ def count_features(counts):
     return values.sign() * values.abs().log1p()
 
 
-def _tensor(observation, key, dtype, shape):
+def _array(observation, key, dtype, shape):
     array = observation[key]
     if (
         not isinstance(array, np.ndarray)
@@ -86,7 +86,25 @@ def _tensor(observation, key, dtype, shape):
         or not array.flags.aligned
     ):
         raise UnsupportedObservation(f"{key}: expected contiguous {dtype} {shape}")
-    return torch.from_numpy(array)
+    return array
+
+
+def _join(arrays):
+    """Single games keep their snapshot storage; batches concatenate in game order."""
+    return arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+
+
+def _table(observations, name, key, dtype, tail):
+    return _join(
+        [
+            _array(o, key, dtype, (len(o[f"{name}.present"]),) + tail)
+            for o in observations
+        ]
+    )
+
+
+def _stack(observations, key, dtype, length):
+    return np.stack([_array(o, key, dtype, (length,)) for o in observations])
 
 
 def validate_observation(observation, limits):
@@ -136,29 +154,46 @@ FIXED_FIELDS = {
 }
 
 
-def tensor_observation(observation, limits=None):
-    """Share CPU snapshot storage; do not mutate Rust's independently owned arrays."""
+def tensor_observations(observations, limits=None):
+    """Batch CPU snapshots once. Table rows concatenate in game order, one row per context."""
     limits = limits if limits is not None else ResourceLimits()
-    validate_observation(observation, limits)
-    rows = {}
+    for observation in observations:
+        validate_observation(observation, limits)
+    games = len(observations)
+    rows, lengths = {}, [{} for _ in range(games)]
     for name, spec in TABLES.items():
-        n = len(observation[f"{name}.present"])
+        for game_lengths, observation in zip(lengths, observations):
+            game_lengths[name] = len(observation[f"{name}.present"])
         c, f = len(spec.categories), spec.flags
         rows[name] = Rows(
-            _tensor(observation, f"{name}.cat", np.int32, (n, c)),
-            _tensor(observation, f"{name}.num", np.float32, (n, spec.numbers)),
-            _tensor(observation, f"{name}.flags", np.bool_, (n, f)),
-            _tensor(
-                observation, f"{name}.visible", np.bool_, (n, c + spec.numbers + f)
+            torch.from_numpy(_table(observations, name, f"{name}.cat", np.int32, (c,))),
+            torch.from_numpy(
+                _table(observations, name, f"{name}.num", np.float32, (spec.numbers,))
             ),
-            _tensor(observation, f"{name}.present", np.bool_, (n,)),
+            torch.from_numpy(
+                _table(observations, name, f"{name}.flags", np.bool_, (f,))
+            ),
+            torch.from_numpy(
+                _table(
+                    observations,
+                    name,
+                    f"{name}.visible",
+                    np.bool_,
+                    (c + spec.numbers + f,),
+                )
+            ),
+            torch.from_numpy(
+                _table(observations, name, f"{name}.present", np.bool_, ())
+            ),
         )
         if name in {"deck_catalogue", "poker_hands"}:
             key = (
                 "deck_multiplicity" if name == "deck_catalogue" else "poker_hand_counts"
             )
-            shape = (n,) if name == "deck_catalogue" else (n, 2)
-            counts = _tensor(observation, key, np.int64, shape).reshape(n, spec.counts)
+            tail = () if name == "deck_catalogue" else (2,)
+            counts = torch.from_numpy(
+                _table(observations, name, key, np.int64, tail)
+            ).reshape(-1, spec.counts)
             # Unknown catalogue properties do not conceal the public multiplicity.
             rows[name].num = torch.cat((rows[name].num, count_features(counts)), -1)
             vis = rows[name].visible
@@ -172,46 +207,51 @@ def tensor_observation(observation, limits=None):
             )
     # Fixed contexts retain their column visibility in the same order as inputs.
     fixed = {
-        key: _tensor(observation, key, dtype, (length,))
+        key: torch.from_numpy(_stack(observations, key, dtype, length))
         for key, (dtype, length) in FIXED_FIELDS.items()
     }
     t = fixed.__getitem__
     rv = t("run.visible")
     run_num = torch.cat(
-        (count_features(t("run.counts")), t("run.num"), count_features(t("run.extra")))
+        (count_features(t("run.counts")), t("run.num"), count_features(t("run.extra"))),
+        -1,
     )
     run_flags = torch.cat(
-        (t("run.flags"), t("run.used_planets"), t("sections"), t("action_kinds"))
+        (t("run.flags"), t("run.used_planets"), t("sections"), t("action_kinds")), -1
     )
+    ones = torch.ones(games, dtype=torch.bool)
     rows["run"] = Rows(
-        t("run.cat")[None],
-        run_num[None],
-        run_flags[None],
-        torch.cat((rv, torch.ones(35, dtype=torch.bool)))[None],
-        torch.ones(1, dtype=torch.bool),
+        t("run.cat"),
+        run_num,
+        run_flags,
+        torch.cat((rv, torch.ones((games, 35), dtype=torch.bool)), -1),
+        ones,
     )
     rows["blind"] = Rows(
-        t("blind.cat")[None],
-        torch.cat((count_features(t("blind.counts")), t("blind.num")))[None],
-        torch.cat((t("blind.flags"), t("blind.played_types")))[None],
-        torch.cat((t("blind.visible"), t("sections")[1].expand(12)))[None],
-        torch.ones(1, dtype=torch.bool),
+        t("blind.cat"),
+        torch.cat((count_features(t("blind.counts")), t("blind.num")), -1),
+        torch.cat((t("blind.flags"), t("blind.played_types")), -1),
+        torch.cat((t("blind.visible"), t("sections")[:, 1:2].expand(games, 12)), -1),
+        ones,
     )
     rows["shop"] = Rows(
-        torch.empty((1, 0), dtype=torch.int32),
-        t("shop.num")[None],
-        torch.empty((1, 0), dtype=torch.bool),
-        t("shop.visible")[None],
-        torch.ones(1, dtype=torch.bool),
+        torch.empty((games, 0), dtype=torch.int32),
+        t("shop.num"),
+        torch.empty((games, 0), dtype=torch.bool),
+        t("shop.visible"),
+        ones,
     )
     rows["pack"] = Rows(
-        t("pack.cat")[None],
-        count_features(t("pack.counts"))[None],
-        torch.empty((1, 0), dtype=torch.bool),
-        t("pack.visible")[None],
-        torch.ones(1, dtype=torch.bool),
+        t("pack.cat"),
+        count_features(t("pack.counts")),
+        torch.empty((games, 0), dtype=torch.bool),
+        t("pack.visible"),
+        ones,
     )
-    return rows
+    for name in CONTEXT:
+        for game_lengths in lengths:
+            game_lengths[name] = 1
+    return rows, lengths
 
 
 BATCH_TABLES = (*TABLES, "joker_values")

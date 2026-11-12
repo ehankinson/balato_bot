@@ -60,37 +60,48 @@ def update_policy(model, optimizer, episodes, config):
     for _ in range(config.ppo_epochs):
         for indices in torch.randperm(len(transitions)).split(config.minibatch_size):
             selected = [transitions[index] for index in indices.tolist()]
-            output = model([transition.observation for transition in selected])
-            logs, entropy = evaluate_actions(
-                model, output, [transition.trace for transition in selected]
-            )
+            observations = [transition.observation for transition in selected]
             idx = indices.to(device)
-            ratio = (logs - old_logs[idx]).exp()
-            policy_loss = -torch.minimum(
-                ratio * advantages[idx],
-                ratio.clamp(1 - config.clip_ratio, 1 + config.clip_ratio)
-                * advantages[idx],
-            ).mean()
-            value_loss = (output.value - returns[idx]).square().mean()
-            loss = (
-                policy_loss
-                + 0.5 * value_loss
-                - config.entropy_coefficient * entropy.mean()
-            )
-            if not torch.isfinite(loss):
-                raise FloatingPointError("non-finite PPO loss")
+            # Chunks keep each padded attention batch within the resource limits.
+            # Each chunk's mean is weighted by its share, so the sum equals the
+            # full-minibatch mean and one optimizer step covers the whole minibatch.
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()
+            minibatch = torch.zeros(3)
+            for start, stop in model.chunk_bounds(observations):
+                weight = (stop - start) / len(selected)
+                chunk_idx = idx[start:stop]
+                output = model(observations[start:stop])
+                logs, entropy = evaluate_actions(
+                    model,
+                    output,
+                    [transition.trace for transition in selected[start:stop]],
+                )
+                ratio = (logs - old_logs[chunk_idx]).exp()
+                policy_loss = -torch.minimum(
+                    ratio * advantages[chunk_idx],
+                    ratio.clamp(1 - config.clip_ratio, 1 + config.clip_ratio)
+                    * advantages[chunk_idx],
+                ).mean()
+                value_loss = (output.value - returns[chunk_idx]).square().mean()
+                loss = (
+                    policy_loss
+                    + 0.5 * value_loss
+                    - config.entropy_coefficient * entropy.mean()
+                )
+                if not torch.isfinite(loss):
+                    raise FloatingPointError("non-finite PPO loss")
+                (weight * loss).backward()
+                minibatch += weight * torch.tensor(
+                    [
+                        float(policy_loss.detach()),
+                        float(value_loss.detach()),
+                        float(entropy.mean().detach()),
+                    ]
+                )
             torch.nn.utils.clip_grad_norm_(
                 model.parameters(), config.max_gradient_norm, error_if_nonfinite=True
             )
             optimizer.step()
-            totals += torch.tensor(
-                [
-                    float(policy_loss.detach()),
-                    float(value_loss.detach()),
-                    float(entropy.mean().detach()),
-                ]
-            )
+            totals += minibatch
             updates += 1
     return PPOUpdateMetrics(*(totals / updates).tolist(), updates)
