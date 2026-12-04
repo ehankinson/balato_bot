@@ -13,6 +13,9 @@ classifiers = [
 ]
 dynamic = ["version"]
 
+[tool.maturin]
+features = ["python"]
+
 [tool.uv]
 # Editable native code still needs rebuilding when Rust inputs change.
 cache-keys = [

@@ -1,35 +1,40 @@
 use crate::core::card::Card;
+use std::cmp::Reverse;
 
 pub struct Hand {
     cards: Vec<Card>,
 }
 
 impl Hand {
-    pub(crate) fn new() -> Hand {
+    pub fn new() -> Hand {
         Hand { cards: Vec::new() }
+    }
+
+    pub fn sort(&mut self) {
+        self.cards.sort_by_key(|card| (Reverse(card.rank()), card.suit()));
     }
 
     pub fn hand_size(&self) -> usize {
         self.cards.len()
     }
 
-    pub(crate) fn cards(&self) -> &[Card] {
+    pub fn cards(&self) -> &[Card] {
         &self.cards
     }
 
-    pub(crate) fn cards_mut(&mut self) -> &mut [Card] {
+    pub fn cards_mut(&mut self) -> &mut [Card] {
         &mut self.cards
     }
 
-    pub(crate) fn card(&self, index: usize) -> Option<&Card> {
+    pub fn card(&self, index: usize) -> Option<&Card> {
         self.cards.get(index)
     }
 
-    pub(crate) fn card_mut(&mut self, index: usize) -> Option<&mut Card> {
+    pub fn card_mut(&mut self, index: usize) -> Option<&mut Card> {
         self.cards.get_mut(index)
     }
 
-    pub(crate) fn remove_card_at(&mut self, index: usize) -> Option<Card> {
+    pub fn remove_card_at(&mut self, index: usize) -> Option<Card> {
         (index < self.cards.len()).then(|| self.cards.remove(index))
     }
 
@@ -52,7 +57,7 @@ impl Hand {
         selected
     }
 
-    pub(crate) fn reorder(&mut self, order: &[usize]) -> bool {
+    pub fn reorder(&mut self, order: &[usize]) -> bool {
         if !crate::core::selection::valid_permutation(order, self.cards.len()) {
             return false;
         }
@@ -67,7 +72,7 @@ impl Hand {
         true
     }
 
-    pub(crate) fn take_cards(&mut self) -> Vec<Card> {
+    pub fn take_cards(&mut self) -> Vec<Card> {
         std::mem::take(&mut self.cards)
     }
 }

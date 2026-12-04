@@ -1,21 +1,35 @@
 mod calculation;
 mod consts;
 mod core;
-mod python_actions;
-mod python_arrays;
-mod python_batch;
 
+pub use crate::core::card::Card;
+pub use crate::core::deck::Deck;
+pub use crate::core::enums::{Decks, PokerHand, Rank, Suit, Enhancement, Seal, Edition};
+pub use crate::core::game::BASE_HAND_SCORES;
+pub use crate::core::hand::Hand;
+
+#[cfg(feature = "python")]
+mod python_actions;
+#[cfg(feature = "python")]
+mod python_arrays;
+#[cfg(feature = "python")]
+mod python_batch;
+#[cfg(feature = "python")]
+use crate::core::blind::BlindKind;
+#[cfg(feature = "python")]
+use crate::core::game::ActionKind;
+#[cfg(feature = "python")]
+use crate::python_arrays::selected_indices;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
-use crate::core::blind::BlindKind;
-use crate::core::game::ActionKind;
-use crate::python_arrays::selected_indices;
-
+#[cfg(feature = "python")]
 #[pyclass(name = "Game")]
 struct PyGame {
     game: crate::core::game::Game,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl PyGame {
     /// Read the current boundary without advancing work or consuming RNG.
@@ -116,7 +130,7 @@ impl PyGame {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -142,6 +156,7 @@ mod tests {
 }
 
 // Python scalar indices use the schema's int32 range, without bool/float coercion.
+#[cfg(feature = "python")]
 fn selected_index(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     if !value.is_instance_of::<pyo3::types::PyInt>()
         || value.is_instance_of::<pyo3::types::PyBool>()
@@ -155,6 +170,7 @@ fn selected_index(value: &Bound<'_, PyAny>) -> PyResult<usize> {
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("indices must be nonnegative"))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (seed, deck=crate::core::enums::Decks::Red, stake=crate::core::enums::Stakes::White))]
 fn new(seed: u64, deck: crate::core::enums::Decks, stake: crate::core::enums::Stakes) -> PyGame {
@@ -164,6 +180,7 @@ fn new(seed: u64, deck: crate::core::enums::Decks, stake: crate::core::enums::St
 }
 
 /// A Python module implemented in Rust.
+#[cfg(feature = "python")]
 #[pymodule]
 mod balatro_engine {
     use pyo3::prelude::*;

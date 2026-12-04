@@ -1,0 +1,12 @@
+[package]
+name = "balatro_bot"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+balatro_engine = { path = "../balatro_engine" }
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+itertools = "0.15.0"
+rand = "0.10.3"
+strum = "0.28.0"
+strum_macros = "0.28.0"

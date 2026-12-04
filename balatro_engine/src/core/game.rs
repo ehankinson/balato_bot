@@ -25,10 +25,10 @@ use rand::prelude::{IndexedRandom, SliceRandom};
 use rand::{RngExt, SeedableRng};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HandScore {
-    pub(crate) level: u64,
-    pub(crate) chips: u16,
-    pub(crate) mult: u16,
+pub struct HandScore {
+    pub level: u64,
+    pub chips: u16,
+    pub mult: u16,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub(crate) struct BlindPayout {
     pub(crate) total: i16,
 }
 
-pub(crate) const BASE_HAND_SCORES: [HandScore; 12] = [
+pub const BASE_HAND_SCORES: [HandScore; 12] = [
     HandScore {
         level: 1,
         chips: 5,
@@ -196,7 +196,7 @@ pub(crate) enum DecisionError {
 }
 
 /// Action names shared by the Rust flow and the Python control layer.
-#[pyo3::pyclass(name = "Action", from_py_object)]
+#[cfg_attr(feature = "python", pyo3::pyclass(name = "Action", from_py_object))]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum ActionKind {
     SelectBlind = 0,
@@ -1256,7 +1256,7 @@ impl GameState {
         let retained = hand.cards().len();
         let requested = (self.hand_size().max(0) as usize).saturating_sub(retained);
         let amount = self.blind.draw_amount(requested);
-        self.deck.deal_cards(hand, amount, &mut self.rng);
+        self.deck.deal_cards(hand, amount);
         let modifiers = self.jokers.modifiers();
         // Recompute debuffs on retained cards, but only new draws can be flipped.
         for card in hand.cards_mut().iter_mut().take(retained) {
@@ -1802,7 +1802,7 @@ impl Game {
             .max(0) as usize;
             self.state
                 .deck
-                .deal_cards(&mut self.hand, size, &mut self.state.rng);
+                .deal_cards(&mut self.hand, size);
         }
         self.pending_pack = Some(PendingPack {
             opening,

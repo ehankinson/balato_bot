@@ -105,5 +105,21 @@
     "env": {
       "PYTHONPATH": "$ZED_WORKTREE_ROOT/python"
     }
-  }
+  },
+  {
+      "label": "Debug Balatro Bot",
+      "adapter": "CodeLLDB",
+      "request": "launch",
+      "build": {
+        "command": "cargo",
+        "args": [
+          "build",
+          "--manifest-path",
+          "$ZED_WORKTREE_ROOT/balatro_bot/Cargo.toml"
+        ]
+      },
+      "program": "$ZED_WORKTREE_ROOT/balatro_bot/target/debug/balatro_bot",
+      "cwd": "$ZED_WORKTREE_ROOT/balatro_bot",
+      "sourceLanguages": ["rust"]
+    }
 ]

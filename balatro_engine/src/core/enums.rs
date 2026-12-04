@@ -1,6 +1,8 @@
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+use strum_macros::EnumIter;
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, EnumIter)]
 #[repr(u8)]
-pub(crate) enum PokerHand {
+pub enum PokerHand {
     HighCard = 1,
     Pair = 2,
     ThreeOfAKind = 3,
@@ -15,8 +17,8 @@ pub(crate) enum PokerHand {
     FlushFive = 12,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub(crate) enum Rank {
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, PartialOrd, Ord)]
+pub enum Rank {
     Two = 2,
     Three = 3,
     Four = 4,
@@ -32,8 +34,8 @@ pub(crate) enum Rank {
     Ace = 14,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub(crate) enum Suit {
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, PartialOrd, Ord, EnumIter)]
+pub enum Suit {
     Hearts = 0,
     Diamonds = 1,
     Clubs = 2,
@@ -41,7 +43,7 @@ pub(crate) enum Suit {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Enhancement {
+pub enum Enhancement {
     None = 0,
     Stone = 1,
     Gold = 2,
@@ -54,7 +56,7 @@ pub(crate) enum Enhancement {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Seal {
+pub enum Seal {
     None = 0,
     Gold = 1,
     Purple = 2,
@@ -63,7 +65,7 @@ pub(crate) enum Seal {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Edition {
+pub enum Edition {
     None = 0,
     Foil = 1,
     Holographic = 2,
@@ -71,8 +73,8 @@ pub(crate) enum Edition {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[pyo3::pyclass(name = "Deck", from_py_object)]
-pub(crate) enum Decks {
+#[cfg_attr(feature = "python", pyo3::pyclass(name = "Deck", from_py_object))]
+pub enum Decks {
     Red = 1,
     Blue = 2,
     Yellow = 3,
@@ -91,7 +93,7 @@ pub(crate) enum Decks {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[pyo3::pyclass(name = "Stake", from_py_object)]
+#[cfg_attr(feature = "python", pyo3::pyclass(name = "Stake", from_py_object))]
 pub(crate) enum Stakes {
     White = 1,
     Red = 2,

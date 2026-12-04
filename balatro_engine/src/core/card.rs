@@ -17,19 +17,19 @@ impl Default for ScoringValues {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Card {
-    rank: Rank,
-    suit: Suit,
-    enhancement: Enhancement,
-    seal: Seal,
-    edition: Edition,
-    debuffed: bool,
-    face_down: bool,
-    last_played_ante: Option<u8>,
-    scoring_values: ScoringValues,
-    id: u16,
-    concealed_properties: Option<CardProperties>,
+    pub rank: Rank,
+    pub suit: Suit,
+    pub enhancement: Enhancement,
+    pub seal: Seal,
+    pub edition: Edition,
+    pub debuffed: bool,
+    pub face_down: bool,
+    pub last_played_ante: Option<u8>,
+    pub scoring_values: ScoringValues,
+    pub id: u16,
+    pub concealed_properties: Option<CardProperties>,
 }
 
 /// Inspectable composition without pile membership, debuffs or play history.
@@ -248,5 +248,29 @@ impl Card {
             &self.edition,
             &self.seal,
         );
+    }
+}
+
+impl std::fmt::Display for Card {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut message = String::new();
+        if self.seal != Seal::None {
+            message.push_str(&format!("{:?} seal", self.seal));
+        }
+
+        if self.edition != Edition::None {
+            message.push_str(&format!("{:?}", self.edition));
+        }
+
+        if self.enhancement != Enhancement::None {
+            message.push_str(&format!("{:?}", self.enhancement));
+        }
+
+        if self.enhancement != Enhancement::Stone {
+            message.push_str(&format!("{:?} of {:?}", self.rank, self.suit));
+        }
+        
+
+         write!(f, "{message}")
     }
 }
