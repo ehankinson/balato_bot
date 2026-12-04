@@ -624,15 +624,15 @@ impl GameState {
     }
 
     pub(crate) fn played_card_values(&mut self, card: &Card) -> ScoringValues {
-        let mut values = card.scoring_values();
+        let mut values = card.scoring_values;
         if card.is_debuffed() {
-            return values;
+            return ScoringValues::default();
         }
-        if card.enhancement() == Enhancement::Lucky {
+        if card.enhancement() == Enhancement::Lucky as u16 {
             let mult_success = self.card_probability_roll(1.0 / 5.0);
             let money_success = self.card_probability_roll(1.0 / 15.0);
             if mult_success {
-                values.add_mult += 20;
+                values.add_mult += 20.0;
             }
             if money_success {
                 self.money += 20;
@@ -641,7 +641,7 @@ impl GameState {
                 self.update_jokers(UpdateEvent::LuckyCardSucceeded);
             }
         }
-        if card.seal() == Seal::Gold {
+        if card.seal() == Seal::Gold as u16 {
             self.money += 3;
         }
         values
@@ -653,12 +653,12 @@ impl GameState {
             if card.is_debuffed() {
                 continue;
             }
-            let repetitions = 1 + mime_repetitions + usize::from(card.seal() == Seal::Red);
+            let repetitions = usize::from(card.scoring_values.trigger) + mime_repetitions;
             for _ in 0..repetitions {
-                if card.enhancement() == Enhancement::Gold {
+                if card.enhancement() == Enhancement::Gold as u16 {
                     self.money += 3;
                 }
-                if card.seal() == Seal::Blue {
+                if card.seal() == Seal::Blue as u16 {
                     if let Some(last_hand) = self.blind.current_hand {
                         let planet = Planet::ALL
                             .into_iter()
@@ -874,7 +874,7 @@ impl GameState {
         for operation in operations {
             match *operation {
                 JokerOperation::AddPlayedCardChips { index, chips } => {
-                    played_cards[index].scoring_values_mut().chips += chips;
+                    played_cards[index].scoring_values_mut().chips += chips as f32;
                 }
                 JokerOperation::CopyPlayedCard { index, count } => {
                     for _ in 0..count {
@@ -1315,7 +1315,7 @@ impl GameState {
                         .count()
             });
         for card in &discarded {
-            if !card.is_debuffed() && card.seal() == Seal::Purple {
+            if !card.is_debuffed() && card.seal() == Seal::Purple as u16 {
                 self.materialize_generated_effects(
                     &[JokerOperation::GenerateConsumable {
                         kind: GeneratedConsumable::Tarot,
@@ -1406,7 +1406,7 @@ impl GameState {
             .filter_map(|(index, card)| {
                 if scoring_card_indices.contains(&index)
                     && !card.is_debuffed()
-                    && card.enhancement() == Enhancement::Glass
+                    && card.enhancement() == Enhancement::Glass as u16
                     && self.card_probability_roll(1.0 / 4.0)
                 {
                     self.update_jokers(UpdateEvent::CardDestroyed { card: &card });
@@ -1800,9 +1800,7 @@ impl Game {
             let size = (i64::from(self.state.deck.hand_size())
                 + self.state.jokers.hand_size_modifier())
             .max(0) as usize;
-            self.state
-                .deck
-                .deal_cards(&mut self.hand, size);
+            self.state.deck.deal_cards(&mut self.hand, size);
         }
         self.pending_pack = Some(PendingPack {
             opening,

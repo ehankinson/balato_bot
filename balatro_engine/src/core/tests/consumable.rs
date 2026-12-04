@@ -36,7 +36,10 @@ fn tarot_card_mutates_target_and_leaves_inventory_after_use() {
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0]))
         .unwrap();
 
-    assert_eq!(hand.card(0).unwrap().enhancement(), Enhancement::Lucky);
+    assert_eq!(
+        hand.card(0).unwrap().enhancement(),
+        Enhancement::Lucky as u16
+    );
     assert!(state.consumables.is_empty());
     assert_eq!(state.counters.tarot_cards_used, 1);
     assert_eq!(
@@ -185,7 +188,7 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
     state
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0]))
         .unwrap();
-    assert_eq!(hand.card(0).unwrap().seal(), Seal::Red);
+    assert_eq!(hand.card(0).unwrap().seal(), Seal::Red as u16);
 
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Aura))
@@ -193,10 +196,14 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
     state
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0]))
         .unwrap();
-    assert!(matches!(
-        hand.card(0).unwrap().edition(),
-        Edition::Foil | Edition::Holographic | Edition::Polychrome
-    ));
+    assert!(
+        [
+            Edition::Foil as u16,
+            Edition::Holographic as u16,
+            Edition::Polychrome as u16
+        ]
+        .contains(&(hand.card(0).unwrap().edition()))
+    );
 
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Ouija))
@@ -205,22 +212,24 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
         .use_consumable(0, &mut hand, ConsumableTarget::default())
         .unwrap();
     assert_eq!(state.hand_size(), 7);
-    assert!(matches!(
-        hand.card(0).unwrap().rank(),
-        Rank::Two
-            | Rank::Three
-            | Rank::Four
-            | Rank::Five
-            | Rank::Six
-            | Rank::Seven
-            | Rank::Eight
-            | Rank::Nine
-            | Rank::Ten
-            | Rank::Jack
-            | Rank::Queen
-            | Rank::King
-            | Rank::Ace
-    ));
+    assert!(
+        [
+            Rank::Two as u16,
+            Rank::Three as u16,
+            Rank::Four as u16,
+            Rank::Five as u16,
+            Rank::Six as u16,
+            Rank::Seven as u16,
+            Rank::Eight as u16,
+            Rank::Nine as u16,
+            Rank::Ten as u16,
+            Rank::Jack as u16,
+            Rank::Queen as u16,
+            Rank::King as u16,
+            Rank::Ace as u16
+        ]
+        .contains(&(hand.card(0).unwrap().rank()))
+    );
 }
 
 #[test]

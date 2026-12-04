@@ -97,7 +97,7 @@ fn pareidolia_connects_face_scoring_retriggers_and_transformation() {
     assert_eq!(state.money, before + 4);
     assert_eq!(
         state.deck.discarded_cards()[0].enhancement(),
-        Enhancement::Gold
+        Enhancement::Gold as u16
     );
 }
 
@@ -736,7 +736,7 @@ fn pareidolia_does_not_activate_transformations_or_discard_economy_on_plant_debu
     play(&mut state, &[card(Rank::Two, Suit::Hearts)]);
     assert_eq!(
         state.deck.discarded_cards()[0].enhancement(),
-        Enhancement::None
+        Enhancement::None as u16
     );
     let mut hand = Hand::new();
     state.deal_cards(&mut hand);
@@ -762,8 +762,8 @@ fn pareidolia_does_not_change_ranks_or_rank_specific_joker_conditions() {
     let score = state.play_hand(&mut hand, vec![0, 1]).unwrap();
     assert_eq!(score.hand, PokerHand::HighCard);
     assert_eq!((score.chips, score.mult), (8, 1.0));
-    assert_eq!(state.deck.discarded_cards()[0].rank(), Rank::Two);
-    assert_eq!(state.deck.discarded_cards()[1].rank(), Rank::Three);
+    assert_eq!(state.deck.discarded_cards()[0].rank(), Rank::Two as u16);
+    assert_eq!(state.deck.discarded_cards()[1].rank(), Rank::Three as u16);
 }
 
 #[test]

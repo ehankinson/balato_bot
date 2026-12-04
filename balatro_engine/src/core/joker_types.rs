@@ -484,7 +484,8 @@ impl Default for JokerModifiers {
 impl JokerModifiers {
     pub(crate) fn is_face(self, card: &crate::core::card::Card) -> bool {
         self.all_faces
-            || (card.enhancement() != crate::core::enums::Enhancement::Stone && card.is_face_card())
+            || (card.enhancement() != crate::core::enums::Enhancement::Stone as u16
+                && card.is_face_card())
     }
 
     pub(crate) fn card_has_suit(
@@ -494,8 +495,9 @@ impl JokerModifiers {
     ) -> bool {
         use crate::core::enums::Enhancement;
         !card.is_debuffed()
-            && card.enhancement() != Enhancement::Stone
-            && (card.enhancement() == Enhancement::Wild || self.suits_match(card.suit(), required))
+            && card.enhancement() != Enhancement::Stone as u16
+            && (card.enhancement() == Enhancement::Wild as u16
+                || self.suits_match(card.suit(), required as u16))
     }
 
     // Hand-wide suit checks retain a debuffed card's printed suit, but not its Wild effect.
@@ -505,17 +507,13 @@ impl JokerModifiers {
         required: crate::core::enums::Suit,
     ) -> bool {
         use crate::core::enums::Enhancement;
-        card.enhancement() != Enhancement::Stone
-            && ((card.enhancement() == Enhancement::Wild && !card.is_debuffed())
-                || self.suits_match(card.suit(), required))
+        card.enhancement() != Enhancement::Stone as u16
+            && ((card.enhancement() == Enhancement::Wild as u16 && !card.is_debuffed())
+                || self.suits_match(card.suit(), required as u16))
     }
 
-    pub(crate) fn suits_match(
-        self,
-        actual: crate::core::enums::Suit,
-        required: crate::core::enums::Suit,
-    ) -> bool {
-        actual == required || (self.smeared_suits && (actual as u8 / 2 == required as u8 / 2))
+    pub(crate) fn suits_match(self, actual: u16, required: u16) -> bool {
+        actual == required || (self.smeared_suits && (actual / 2 == required / 2))
     }
 }
 

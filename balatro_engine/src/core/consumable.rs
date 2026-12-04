@@ -679,21 +679,22 @@ pub(crate) fn joker_edition_for_roll(roll: u8) -> JokerEdition {
     }
 }
 
-fn next_rank(rank: Rank) -> Rank {
+fn next_rank(rank: u16) -> Rank {
     match rank {
-        Rank::Two => Rank::Three,
-        Rank::Three => Rank::Four,
-        Rank::Four => Rank::Five,
-        Rank::Five => Rank::Six,
-        Rank::Six => Rank::Seven,
-        Rank::Seven => Rank::Eight,
-        Rank::Eight => Rank::Nine,
-        Rank::Nine => Rank::Ten,
-        Rank::Ten => Rank::Jack,
-        Rank::Jack => Rank::Queen,
-        Rank::Queen => Rank::King,
-        Rank::King => Rank::Ace,
-        Rank::Ace => Rank::Two,
+        x if x == Rank::Two as u16 => Rank::Three,
+        x if x == Rank::Three as u16 => Rank::Four,
+        x if x == Rank::Four as u16 => Rank::Five,
+        x if x == Rank::Five as u16 => Rank::Six,
+        x if x == Rank::Six as u16 => Rank::Seven,
+        x if x == Rank::Seven as u16 => Rank::Eight,
+        x if x == Rank::Eight as u16 => Rank::Nine,
+        x if x == Rank::Nine as u16 => Rank::Ten,
+        x if x == Rank::Ten as u16 => Rank::Jack,
+        x if x == Rank::Jack as u16 => Rank::Queen,
+        x if x == Rank::Queen as u16 => Rank::King,
+        x if x == Rank::King as u16 => Rank::Ace,
+        x if x == Rank::Ace as u16 => Rank::Two,
+        _ => unreachable!("card must contain a valid rank"),
     }
 }
 

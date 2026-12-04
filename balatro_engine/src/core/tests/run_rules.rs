@@ -287,7 +287,7 @@ fn checkered_and_abandoned_deck_composition_reaches_actual_draws() {
             .unwrap();
         for card in game.hand.cards().iter().chain(game.state.deck.cards()) {
             if deck == Decks::Checkered {
-                assert!(matches!(card.suit(), Suit::Hearts | Suit::Spades));
+                assert!([Suit::Hearts as u16, Suit::Spades as u16].contains(&(card.suit())));
             } else {
                 assert!(!card.is_face_card());
             }
@@ -699,7 +699,7 @@ fn round_started_generators_run_before_initial_empty_hand_loss_resolution() {
         .unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::PlayingHand);
     assert_eq!(game.hand.cards().len(), 1);
-    assert_ne!(game.hand.cards()[0].seal(), Seal::None);
+    assert_ne!(game.hand.cards()[0].seal(), Seal::None as u16);
     assert_eq!(game.state.counters.life, 1);
 }
 

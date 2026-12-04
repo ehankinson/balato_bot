@@ -1,46 +1,105 @@
+//! Packed card identity with cached intrinsic scoring values and permanent bonuses.
+//! Scoring applies additive mult before the combined enhancement/edition multiplier.
+//! Concealment snapshots preserve the last inspectable state until revelation.
+
 use crate::core::enums::{Edition, Enhancement, Rank, Seal, Suit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ScoringValues {
-    pub(crate) chips: i32,
-    pub(crate) add_mult: i32,
-    pub(crate) x_mult: f32,
+pub struct ScoringValues {
+    pub trigger: u8,
+    pub chips: f32,
+    pub add_mult: f32,
+    pub x_mult: f32,
 }
 
 impl Default for ScoringValues {
-    fn default() -> ScoringValues {
-        ScoringValues {
-            chips: 0,
-            add_mult: 0,
+    fn default() -> Self {
+        Self {
+            trigger: 1,
+            chips: 0.0,
+            add_mult: 0.0,
             x_mult: 1.0,
+        }
+    }
+}
+
+impl ScoringValues {
+    fn from_rank(rank: u16) -> ScoringValues {
+        ScoringValues {
+            chips: Rank::base_chips(rank) as f32,
+            ..Self::default()
+        }
+    }
+
+    fn add_enhancement(&mut self, enhancement: u16) {
+        match enhancement {
+            Enhancement::BONUS => self.chips += 30.0,
+            Enhancement::MULT => self.add_mult += 4.0,
+            Enhancement::GLASS => self.x_mult *= 2.0,
+            Enhancement::STONE => self.chips += 50.0,
+            _ => {}
+        }
+    }
+
+    fn remove_enhancement(&mut self, enhancement: u16) {
+        match enhancement {
+            Enhancement::BONUS => self.chips -= 30.0,
+            Enhancement::MULT => self.add_mult -= 4.0,
+            Enhancement::GLASS => self.x_mult /= 2.0,
+            Enhancement::STONE => self.chips -= 50.0,
+            _ => {}
+        }
+    }
+
+    fn add_edition(&mut self, edition: u16) {
+        match edition {
+            Edition::FOIL => self.chips += 50.0,
+            Edition::HOLOGRAPHIC => self.add_mult += 10.0,
+            Edition::POLYCHROME => self.x_mult *= 1.5,
+            _ => {}
+        }
+    }
+
+    fn remove_edition(&mut self, edition: u16) {
+        match edition {
+            Edition::FOIL => self.chips -= 50.0,
+            Edition::HOLOGRAPHIC => self.add_mult -= 10.0,
+            Edition::POLYCHROME => self.x_mult /= 1.5,
+            _ => {}
+        }
+    }
+
+    fn add_seal(&mut self, seal: u16) {
+        match seal {
+            Seal::RED => self.trigger += 1,
+            _ => {}
+        }
+    }
+
+    fn remove_seal(&mut self, seal: u16) {
+        match seal {
+            Seal::RED => self.trigger -= 1,
+            _ => {}
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Card {
-    pub rank: Rank,
-    pub suit: Suit,
-    pub enhancement: Enhancement,
-    pub seal: Seal,
-    pub edition: Edition,
     pub debuffed: bool,
     pub face_down: bool,
     pub last_played_ante: Option<u8>,
+    /// Rank, enhancement, edition and seal effects, plus permanent bonuses.
     pub scoring_values: ScoringValues,
-    pub id: u16,
+    pub card_information: u16,
     pub concealed_properties: Option<CardProperties>,
 }
 
-/// Inspectable composition without pile membership, debuffs or play history.
+/// Snapshot of packed composition and cached scores, excluding transient card state.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct CardProperties {
-    pub(crate) rank: Rank,
-    pub(crate) suit: Suit,
-    pub(crate) enhancement: Enhancement,
-    pub(crate) edition: Edition,
-    pub(crate) seal: Seal,
-    pub(crate) bonuses: ScoringValues,
+pub struct CardProperties {
+    pub card_information: u16,
+    pub scoring_values: ScoringValues,
 }
 
 impl Card {
@@ -51,83 +110,86 @@ impl Card {
         edition: Edition,
         seal: Seal,
     ) -> Card {
-        let id = Card::build_id(&rank, &suit, &enhancement, &edition, &seal);
+        let id = Card::build_id(rank, suit, enhancement, edition, seal);
+
+        let mut scoring_values = ScoringValues::from_rank(rank as u16);
+        if enhancement == Enhancement::Stone {
+            scoring_values.chips = 0.0;
+        }
+        scoring_values.add_enhancement(enhancement as u16);
+        scoring_values.add_edition(edition as u16);
+        scoring_values.add_seal(seal as u16);
 
         Card {
-            rank: rank,
-            suit: suit,
-            enhancement: enhancement,
-            edition: edition,
-            seal: seal,
             debuffed: false,
             face_down: false,
             last_played_ante: None,
-            scoring_values: ScoringValues::default(),
-            id: id,
+            scoring_values,
+            card_information: id,
             concealed_properties: None,
         }
     }
 
     fn build_id(
-        rank: &Rank,
-        suit: &Suit,
-        enhancement: &Enhancement,
-        edition: &Edition,
-        seal: &Seal,
+        rank: Rank,
+        suit: Suit,
+        enhancement: Enhancement,
+        edition: Edition,
+        seal: Seal,
     ) -> u16 {
-        // rank: 4 bits, suit: 2, enhancement: 4, seal: 3, edition: 2.
-        ((*rank as u16) << 11
-            | ((*suit as u16) << 9)
-            | ((*enhancement as u16) << 5)
-            | ((*seal) as u16) << 2)
-            | (*edition as u16)
+        // nothing: 1, rank: 4 bits, suit: 2, enhancement: 4, seal: 3, edition: 2.
+        ((rank as u16) << 11
+            | ((suit as u16) << 9)
+            | ((enhancement as u16) << 5)
+            | ((seal) as u16) << 2)
+            | (edition as u16)
     }
 
-    pub(crate) fn rank(&self) -> Rank {
-        self.rank
+    pub fn rank(&self) -> u16 {
+        self.card_information >> 11
     }
 
-    pub(crate) fn suit(&self) -> Suit {
-        self.suit
+    pub fn suit(&self) -> u16 {
+        (self.card_information >> 9) & 0b11
     }
 
-    pub(crate) fn enhancement(&self) -> Enhancement {
-        self.enhancement
+    pub fn enhancement(&self) -> u16 {
+        (self.card_information >> 5) & 0b1111
     }
 
-    pub(crate) fn seal(&self) -> Seal {
-        self.seal
+    pub fn seal(&self) -> u16 {
+        (self.card_information >> 2) & 0b111
     }
 
-    pub(crate) fn edition(&self) -> Edition {
-        self.edition
+    pub fn edition(&self) -> u16 {
+        self.card_information & 0b11
     }
 
-    pub(crate) fn was_played_in_ante(&self, ante: u8) -> bool {
+    pub fn was_played_in_ante(&self, ante: u8) -> bool {
         self.last_played_ante == Some(ante)
     }
 
-    pub(crate) fn mark_played(&mut self, ante: u8) {
+    pub fn mark_played(&mut self, ante: u8) {
         self.last_played_ante = Some(ante);
     }
 
-    pub(crate) fn clear_play_history(&mut self) {
+    pub fn clear_play_history(&mut self) {
         self.last_played_ante = None;
     }
 
-    pub(crate) fn is_debuffed(&self) -> bool {
+    pub fn is_debuffed(&self) -> bool {
         self.debuffed
     }
 
-    pub(crate) fn set_debuffed(&mut self, debuffed: bool) {
+    pub fn set_debuffed(&mut self, debuffed: bool) {
         self.debuffed = debuffed;
     }
 
-    pub(crate) fn is_face_down(&self) -> bool {
+    pub fn is_face_down(&self) -> bool {
         self.face_down
     }
 
-    pub(crate) fn set_face_down(&mut self, face_down: bool) {
+    pub fn set_face_down(&mut self, face_down: bool) {
         if face_down && !self.face_down {
             self.concealed_properties = Some(self.properties());
         } else if !face_down {
@@ -138,139 +200,108 @@ impl Card {
 
     fn properties(&self) -> CardProperties {
         CardProperties {
-            rank: self.rank,
-            suit: self.suit,
-            enhancement: self.enhancement,
-            edition: self.edition,
-            seal: self.seal,
-            bonuses: self.scoring_values,
+            card_information: self.card_information,
+            scoring_values: self.scoring_values,
         }
     }
 
-    pub(crate) fn inspectable_properties(&self) -> CardProperties {
+    pub fn inspectable_properties(&self) -> CardProperties {
         self.concealed_properties
             .unwrap_or_else(|| self.properties())
     }
 
-    pub(crate) fn scoring_values(&self) -> ScoringValues {
-        if self.debuffed {
-            return ScoringValues::default();
-        }
-
-        let mut values = self.scoring_values;
-        if self.enhancement != Enhancement::Stone {
-            values.chips += self.rank.base_chips() as i32;
-        }
-
-        match self.enhancement {
-            Enhancement::Bonus => values.chips += 30,
-            Enhancement::Mult => values.add_mult += 4,
-            Enhancement::Glass => values.x_mult *= 2.0,
-            Enhancement::Stone => values.chips += 50,
-            Enhancement::None
-            | Enhancement::Gold
-            | Enhancement::Lucky
-            | Enhancement::Steel
-            | Enhancement::Wild => {}
-        }
-
-        values
-    }
-
-    pub(crate) fn edition_scoring_values(&self) -> ScoringValues {
-        let mut values = ScoringValues::default();
-        if !self.debuffed {
-            match self.edition {
-                Edition::Foil => values.chips = 50,
-                Edition::Holographic => values.add_mult = 10,
-                Edition::Polychrome => values.x_mult = 1.5,
-                Edition::None => {}
-            }
-        }
-        values
-    }
-
-    pub(crate) fn scoring_values_mut(&mut self) -> &mut ScoringValues {
+    pub fn scoring_values_mut(&mut self) -> &mut ScoringValues {
         &mut self.scoring_values
     }
 
-    pub(crate) fn is_face_card(&self) -> bool {
-        self.rank.is_face_card()
+    pub fn is_face_card(&self) -> bool {
+        self.enhancement() != Enhancement::STONE && Rank::is_face_card(self.rank())
     }
 
-    pub(crate) fn is_low_card(&self) -> bool {
-        self.enhancement != Enhancement::Stone && self.rank.is_low_card()
+    pub fn is_low_card(&self) -> bool {
+        self.enhancement() != Enhancement::STONE && Rank::is_low_card(self.rank())
     }
 
-    pub(crate) fn id(&self) -> u16 {
-        self.id
+    pub fn id(&self) -> u16 {
+        self.card_information
     }
 
-    pub(crate) fn set_rank(&mut self, rank: Rank) {
-        self.rank = rank;
-        self.refresh_id();
+    pub fn set_rank(&mut self, rank: Rank) {
+        if self.enhancement() != Enhancement::STONE {
+            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f32;
+        }
+        self.card_information = (rank as u16) << 11 | (self.card_information << 5) >> 5;
+        if self.enhancement() != Enhancement::STONE {
+            self.scoring_values.chips += Rank::base_chips(self.rank()) as f32;
+        }
     }
 
-    pub(crate) fn set_suit(&mut self, suit: Suit) {
-        self.suit = suit;
-        self.refresh_id();
+    pub fn set_suit(&mut self, suit: Suit) {
+        self.card_information = ((self.card_information >> 11) << 11)
+            | (suit as u16) << 9
+            | (self.card_information << 7) >> 7
     }
 
-    pub(crate) fn set_enhancement(&mut self, enhancement: Enhancement) {
-        self.enhancement = enhancement;
-        self.refresh_id();
+    pub fn set_enhancement(&mut self, enhancement: Enhancement) {
+        let e_u16 = enhancement as u16;
+        if self.enhancement() == Enhancement::STONE {
+            self.scoring_values.chips += Rank::base_chips(self.rank()) as f32;
+        }
+        self.scoring_values.remove_enhancement(self.enhancement());
+        if enhancement == Enhancement::Stone {
+            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f32;
+        }
+        self.card_information = ((self.card_information >> 9) << 9)
+            | (e_u16) << 5
+            | (self.card_information << 11) >> 11;
+        self.scoring_values.add_enhancement(e_u16);
     }
 
-    pub(crate) fn set_seal(&mut self, seal: Seal) {
-        self.seal = seal;
-        self.refresh_id();
+    pub fn set_seal(&mut self, seal: Seal) {
+        let s_u16 = seal as u16;
+        self.scoring_values.remove_seal(self.seal());
+        self.card_information = ((self.card_information >> 5) << 5)
+            | (s_u16) << 2
+            | (self.card_information << 14) >> 14;
+        self.scoring_values.add_seal(s_u16);
     }
 
-    pub(crate) fn set_edition(&mut self, edition: Edition) {
-        self.edition = edition;
-        self.refresh_id();
+    pub fn set_edition(&mut self, edition: Edition) {
+        let e_u16 = edition as u16;
+        self.scoring_values.remove_edition(self.edition());
+        self.card_information = ((self.card_information >> 2) << 2) | (e_u16);
+        self.scoring_values.add_edition(e_u16);
     }
 
-    pub(crate) fn copy_properties_from(&mut self, other: &Card) {
-        self.rank = other.rank;
-        self.suit = other.suit;
-        self.enhancement = other.enhancement;
-        self.seal = other.seal;
-        self.edition = other.edition;
-        self.refresh_id();
-    }
-
-    fn refresh_id(&mut self) {
-        self.id = Card::build_id(
-            &self.rank,
-            &self.suit,
-            &self.enhancement,
-            &self.edition,
-            &self.seal,
-        );
+    pub fn copy_properties_from(&mut self, other: &Card) {
+        self.card_information = other.card_information;
+        self.scoring_values = other.scoring_values;
     }
 }
 
 impl std::fmt::Display for Card {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut message = String::new();
-        if self.seal != Seal::None {
-            message.push_str(&format!("{:?} seal", self.seal));
+        if self.seal() != Seal::None as u16 {
+            message.push_str(&format!("{} seal ", Seal::name(self.seal())));
         }
 
-        if self.edition != Edition::None {
-            message.push_str(&format!("{:?}", self.edition));
+        if self.edition() != Edition::None as u16 {
+            message.push_str(&format!("{} ", Edition::name(self.edition())));
         }
 
-        if self.enhancement != Enhancement::None {
-            message.push_str(&format!("{:?}", self.enhancement));
+        if self.enhancement() != Enhancement::None as u16 {
+            message.push_str(&format!("{} ", Enhancement::name(self.enhancement())));
         }
 
-        if self.enhancement != Enhancement::Stone {
-            message.push_str(&format!("{:?} of {:?}", self.rank, self.suit));
+        if self.enhancement() != Enhancement::Stone as u16 {
+            message.push_str(&format!(
+                "{} of {}",
+                Rank::name(self.rank()),
+                Suit::name(self.suit())
+            ));
         }
-        
 
-         write!(f, "{message}")
+        write!(f, "{}", message.trim_end())
     }
 }

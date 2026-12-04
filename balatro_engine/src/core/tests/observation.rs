@@ -102,7 +102,7 @@ fn initial_observation_has_typed_persistent_data_and_absent_sections() {
             .all(|count| *count == 1)
     );
     assert_eq!(observation.deck_catalogue.cat[0], [2, 0, 0, 0, 0]);
-    assert_eq!(observation.deck_catalogue.num[0], [0.0, 0.0, l(1.0)]);
+    assert_eq!(observation.deck_catalogue.num[0], [l(2.0), 0.0, l(1.0)]);
     assert_eq!(
         observation
             .poker_hands
@@ -226,7 +226,7 @@ fn hidden_card_mutations_are_frozen_in_inspection_until_revelation() {
     card.set_enhancement(Enhancement::Glass);
     card.set_edition(Edition::Polychrome);
     card.set_seal(Seal::Gold);
-    card.scoring_values_mut().chips += 999;
+    card.scoring_values_mut().chips += 999.0;
     card.mark_played(1);
     card.set_debuffed(true);
     assert_eq!(game.observe().unwrap(), before);

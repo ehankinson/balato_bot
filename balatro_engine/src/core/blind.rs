@@ -49,7 +49,7 @@ impl ScoringData {
         let detection_ids = selected_cards
             .iter()
             .map(|card| {
-                if card.is_debuffed() && card.enhancement() == Enhancement::Wild {
+                if card.is_debuffed() && card.enhancement() == (Enhancement::Wild as u16) {
                     card.id() & !(0x0f << 5)
                 } else {
                     card.id()

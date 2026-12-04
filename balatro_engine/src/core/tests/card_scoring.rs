@@ -27,12 +27,12 @@ fn state_with(kinds: &[JokerKind]) -> GameState {
 }
 
 #[test]
-fn played_enhancements_and_editions_apply_in_order() {
+fn played_card_additive_mult_applies_before_all_card_multipliers() {
     for (enhancement, edition, chips, mult) in [
         (Enhancement::None, Edition::None, 15, 1.0),
         (Enhancement::Bonus, Edition::Foil, 95, 1.0),
         (Enhancement::Mult, Edition::Polychrome, 15, 7.5),
-        (Enhancement::Glass, Edition::Holographic, 15, 12.0),
+        (Enhancement::Glass, Edition::Holographic, 15, 22.0),
         (Enhancement::Stone, Edition::Foil, 105, 1.0),
         (Enhancement::Steel, Edition::None, 15, 1.0),
         (Enhancement::Gold, Edition::None, 15, 1.0),
@@ -124,7 +124,7 @@ fn held_bonus_mult_glass_and_editions_never_score_as_played_cards() {
             ]);
             let result = state.play_hand(&mut hand, vec![0]).unwrap();
             assert_eq!((result.chips, result.mult), (15, 1.0));
-            assert_eq!(hand.cards()[0].enhancement(), enhancement);
+            assert_eq!(hand.cards()[0].enhancement(), enhancement as u16);
         }
     }
 }

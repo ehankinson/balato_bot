@@ -546,11 +546,11 @@ fn selecting_cards_removes_them_and_preserves_the_remaining_hand() {
     let selected = hand.select_cards(vec![0, 2]);
 
     assert_eq!(selected.len(), 2);
-    assert_eq!(selected[0].rank(), Rank::Two);
-    assert_eq!(selected[1].rank(), Rank::Four);
+    assert_eq!(selected[0].rank(), Rank::Two as u16);
+    assert_eq!(selected[1].rank(), Rank::Four as u16);
     assert_eq!(hand.hand_size(), 2);
-    assert_eq!(hand.card(0).unwrap().rank(), Rank::Three);
-    assert_eq!(hand.card(1).unwrap().rank(), Rank::Five);
+    assert_eq!(hand.card(0).unwrap().rank(), Rank::Three as u16);
+    assert_eq!(hand.card(1).unwrap().rank(), Rank::Five as u16);
 }
 
 #[test]
@@ -605,13 +605,12 @@ fn cards_build_scoring_values_from_attributes_and_permanent_modifiers() {
         Edition::Foil,
         Seal::None,
     );
-    card.scoring_values_mut().chips += 7;
+    card.scoring_values_mut().chips += 7.0;
 
-    let values = card.scoring_values();
+    let values = card.scoring_values;
 
-    assert_eq!(values.chips, 48);
-    assert_eq!(card.edition_scoring_values().chips, 50);
-    assert_eq!(values.add_mult, 0);
+    assert_eq!(values.chips, 98.0);
+    assert_eq!(values.add_mult, 0.0);
     assert_eq!(values.x_mult, 1.0);
 }
 
@@ -667,7 +666,7 @@ fn blind_start_materializes_each_generated_type_from_multiple_jokers() {
             .deck
             .cards()
             .iter()
-            .any(|card| card.enhancement() == Enhancement::Stone)
+            .any(|card| card.enhancement() == Enhancement::Stone as u16)
     );
     assert_eq!(state.jokers.as_slice().len(), 4);
 }
@@ -686,7 +685,7 @@ fn certificate_and_consumable_generators_materialize_in_game_state() {
             .deck
             .cards()
             .iter()
-            .any(|card| card.seal() != Seal::None)
+            .any(|card| card.seal() != Seal::None as u16)
     );
 
     state.jokers.add(Joker::create_joker(JokerKind::Vagabond));
@@ -778,7 +777,7 @@ fn generated_card_copies_and_gold_enhancement_are_applied_during_hand_play() {
 
     assert_eq!(
         midas_state.deck.discarded_cards()[2].enhancement(),
-        Enhancement::None
+        Enhancement::None as u16
     );
 
     let mut sixth_sense_state = GameState::new(406);
@@ -862,11 +861,11 @@ fn dna_card_copy_updates_hologram_before_the_same_hand_scores() {
         .chain(state.deck.discarded_cards())
         .chain(hand.cards())
         .filter(|card| {
-            card.rank() == Rank::Queen
-                && card.suit() == Suit::Clubs
-                && card.enhancement() == Enhancement::Gold
-                && card.edition() == Edition::Foil
-                && card.seal() == Seal::Blue
+            card.rank() == Rank::Queen as u16
+                && card.suit() == Suit::Clubs as u16
+                && card.enhancement() == Enhancement::Gold as u16
+                && card.edition() == Edition::Foil as u16
+                && card.seal() == Seal::Blue as u16
         })
         .count();
     assert_eq!(copies, 2);
@@ -950,8 +949,8 @@ fn midas_and_ticket_handle_two_identical_physical_face_cards_separately() {
             .deck
             .discarded_cards()
             .iter()
-            .filter(|card| card.rank() == Rank::Queen && card.suit() == Suit::Hearts)
-            .filter(|card| card.enhancement() == Enhancement::Gold)
+            .filter(|card| card.rank() == Rank::Queen as u16 && card.suit() == Suit::Hearts as u16)
+            .filter(|card| card.enhancement() == Enhancement::Gold as u16)
             .count(),
         2
     );
@@ -1354,7 +1353,7 @@ fn midas_enhancement_is_visible_to_golden_ticket_in_either_joker_order() {
         assert_eq!(state.money, initial_money + 4);
         assert_eq!(
             state.deck.discarded_cards()[0].enhancement(),
-            Enhancement::Gold
+            Enhancement::Gold as u16
         );
     }
 }
@@ -1536,14 +1535,14 @@ fn generated_results_respect_capacity_and_seeded_randomness() {
         .deck
         .cards()
         .iter()
-        .filter(|card| card.enhancement() == Enhancement::Stone)
+        .filter(|card| card.enhancement() == Enhancement::Stone as u16)
         .map(|card| (card.rank(), card.suit()))
         .collect::<Vec<_>>();
     let right_stone_cards = right
         .deck
         .cards()
         .iter()
-        .filter(|card| card.enhancement() == Enhancement::Stone)
+        .filter(|card| card.enhancement() == Enhancement::Stone as u16)
         .map(|card| (card.rank(), card.suit()))
         .collect::<Vec<_>>();
     assert_eq!(left_stone_cards, right_stone_cards);
@@ -1620,7 +1619,7 @@ fn audit_followup_dna_copies_remain_in_actual_hand() {
     assert_eq!(
         hand.cards()
             .iter()
-            .filter(|card| card.rank() == Rank::Two)
+            .filter(|card| card.rank() == Rank::Two as u16)
             .count(),
         2
     );
@@ -1763,7 +1762,7 @@ fn independent_midas_does_not_change_non_scoring_face() {
     state.play_hand(&mut hand, vec![0, 1, 2]).unwrap();
     assert_eq!(
         state.deck.discarded_cards()[2].enhancement(),
-        Enhancement::None
+        Enhancement::None as u16
     );
 }
 

@@ -163,7 +163,7 @@ impl Deck {
         let mut remaining = amount;
         let mut removed = Vec::new();
         self.cards.retain(|card| {
-            if remaining > 0 && card.rank() == rank {
+            if remaining > 0 && card.rank() == rank as u16 {
                 remaining -= 1;
                 removed.push(card.clone());
                 false
@@ -194,7 +194,7 @@ impl Deck {
             }
         } else {
             for rank in ALL_RANKS {
-                if deck_type == &Decks::Abandoned && Rank::is_face_card(&rank) {
+                if deck_type == &Decks::Abandoned && Rank::is_face_card(rank as u16) {
                     continue;
                 }
 

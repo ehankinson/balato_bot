@@ -40,11 +40,12 @@ impl OwnedCardCounts {
         let mut counts = Self::default();
         for card in cards {
             counts.count += 1;
-            counts.steel += usize::from(card.enhancement() == Enhancement::Steel);
-            counts.stone += usize::from(card.enhancement() == Enhancement::Stone);
-            counts.enhanced += usize::from(card.enhancement() != Enhancement::None);
-            counts.nines +=
-                usize::from(card.enhancement() != Enhancement::Stone && card.rank() == Rank::Nine);
+            counts.steel += usize::from(card.enhancement() == Enhancement::Steel as u16);
+            counts.stone += usize::from(card.enhancement() == Enhancement::Stone as u16);
+            counts.enhanced += usize::from(card.enhancement() != Enhancement::None as u16);
+            counts.nines += usize::from(
+                card.enhancement() != Enhancement::Stone as u16 && card.rank() == Rank::Nine as u16,
+            );
         }
         counts
     }
@@ -1110,8 +1111,8 @@ impl Joker {
             }
             (TriggerEvent::PlayedCard { card, .. }, _) if self.kind == JokerKind::Wee => {
                 if !card.is_debuffed()
-                    && card.enhancement() != Enhancement::Stone
-                    && card.rank() == Rank::Two
+                    && card.enhancement() != Enhancement::Stone as u16
+                    && card.rank() == Rank::Two as u16
                 {
                     if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                         data.chips += 8;
@@ -1368,7 +1369,7 @@ impl Joker {
                     {
                         effect.money += data.money as i16;
                     }
-                    JokerKind::GoldenTicket if card.enhancement() == Enhancement::Gold => {
+                    JokerKind::GoldenTicket if card.enhancement() == Enhancement::Gold as u16 => {
                         effect.money += data.money as i16;
                     }
                     JokerKind::RoughGem
@@ -1389,8 +1390,8 @@ impl Joker {
             }
             JokerStructure::Normal(JokerData::Generate(data))
                 if self.kind == JokerKind::EightBall
-                    && card.enhancement() != Enhancement::Stone
-                    && data.rank == Some(card.rank())
+                    && card.enhancement() != Enhancement::Stone as u16
+                    && data.rank.is_some_and(|rank| rank as u16 == card.rank())
                     && context.consumable_slots > 0
                     && chance(context, data.probability) =>
             {
@@ -1429,7 +1430,7 @@ impl Joker {
             if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                 for &index in *scoring_card_indices {
                     let card = &played_cards[index];
-                    if !card.is_debuffed() && card.enhancement() != Enhancement::None {
+                    if !card.is_debuffed() && card.enhancement() != Enhancement::None as u16 {
                         data.x_mult += 0.1;
                         effect.add_operation(JokerOperation::EnhancePlayedCard {
                             index,
@@ -1464,7 +1465,7 @@ impl Joker {
             JokerKind::SixthSense
                 if played_cards.len() == 1
                     && context.blind.hands_played == 0
-                    && played_cards[0].rank() == Rank::Six =>
+                    && played_cards[0].rank() == Rank::Six as u16 =>
             {
                 effect = generated_effect(data);
             }
@@ -1580,7 +1581,10 @@ impl Joker {
                 let Some(target) = data.rank.as_ref().and_then(|ranks| ranks.first()) else {
                     return JokerEffect::default();
                 };
-                let matches = cards.iter().filter(|card| card.rank() == *target).count();
+                let matches = cards
+                    .iter()
+                    .filter(|card| card.rank() == *target as u16)
+                    .count();
                 JokerEffect {
                     money: data.money as i16 * matches as i16,
                     ..JokerEffect::default()
@@ -1684,8 +1688,8 @@ impl Joker {
                                     && *hand_type == Some(PokerHand::StraightFlush)))
                                 && scoring_card_indices.iter().any(|&index| {
                                     let card = &played_cards[index];
-                                    card.enhancement() != Enhancement::Stone
-                                        && data.rank == Some(card.rank())
+                                    card.enhancement() != Enhancement::Stone as u16
+                                        && data.rank.is_some_and(|rank| rank as u16 == card.rank())
                                 })
                         }
                         JokerKind::Seance => data.poker_hand == *hand_type,
@@ -1800,7 +1804,7 @@ impl Joker {
                 }
             }
             (UpdateEvent::CardDestroyed { card }, JokerKind::Glass)
-                if card.enhancement() == Enhancement::Glass =>
+                if card.enhancement() == Enhancement::Glass as u16 =>
             {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.x_mult += 0.75;
@@ -1820,7 +1824,7 @@ impl Joker {
                     data.x_mult += 0.5
                         * cards
                             .iter()
-                            .filter(|card| card.rank() == Rank::Jack)
+                            .filter(|card| card.rank() == Rank::Jack as u16)
                             .count() as f32;
                     effect.x_mult = data.x_mult;
                 }
@@ -2160,10 +2164,10 @@ fn add_scoring_effect(
         JokerKind::RaisedFist => {
             if let Some(lowest) = held_cards
                 .iter()
-                .min_by_key(|held| held.rank().base_chips())
+                .min_by_key(|held| Rank::base_chips(held.rank()))
             {
                 if lowest.rank() == card.rank() {
-                    effect.add_mult += lowest.rank().base_chips() as i32 * 2;
+                    effect.add_mult += Rank::base_chips(lowest.rank()) as i32 * 2;
                 }
             }
         }
@@ -2269,7 +2273,9 @@ fn scoring_condition(
     _joker_count: u8,
 ) -> bool {
     if let Some(rank) = &data.rank {
-        if card.enhancement() == Enhancement::Stone || !rank.contains(&card.rank()) {
+        if card.enhancement() == Enhancement::Stone as u16
+            || !rank.iter().any(|rank| *rank as u16 == card.rank())
+        {
             return false;
         }
     }
@@ -2282,7 +2288,7 @@ fn scoring_condition(
         let mut ranks = [0u8; 15];
         for card in played_cards
             .iter()
-            .filter(|card| card.enhancement() != Enhancement::Stone)
+            .filter(|card| card.enhancement() != Enhancement::Stone as u16)
         {
             ranks[card.rank() as usize] += 1;
         }
@@ -2335,11 +2341,8 @@ fn scoring_condition(
         JokerKind::MysticSummit => context.blind.discards_remaining == 0,
         JokerKind::Loyalty => context.blind.hands_played > 0 && context.blind.hands_played % 6 == 0,
         JokerKind::Fibonacci => {
-            card.enhancement() != Enhancement::Stone
-                && matches!(
-                    card.rank(),
-                    Rank::Ace | Rank::Two | Rank::Three | Rank::Five | Rank::Eight
-                )
+            card.enhancement() != Enhancement::Stone as u16
+                && matches!(card.rank(), 2 | 3 | 5 | 8 | 14)
         }
         JokerKind::FlowerPot => {
             fn covers_suits(
@@ -2355,7 +2358,7 @@ fn scoring_condition(
                 indices.iter().copied().any(|index| {
                     let card = &cards[index];
                     used & (1 << index) == 0
-                        && (if card.enhancement() == Enhancement::Wild {
+                        && (if card.enhancement() == Enhancement::Wild as u16 {
                             modifiers.card_has_suit(card, ALL_SUITS[suit])
                         } else {
                             modifiers.card_has_flush_suit(card, ALL_SUITS[suit])
@@ -2383,7 +2386,9 @@ fn scoring_condition(
                 && scoring_card_indices.iter().copied().any(|other| {
                     other != index
                         && ALL_SUITS.iter().copied().any(|suit| {
-                            !context.modifiers.suits_match(suit, Suit::Clubs)
+                            !context
+                                .modifiers
+                                .suits_match(suit as u16, Suit::Clubs as u16)
                                 && context
                                     .modifiers
                                     .card_has_flush_suit(&played_cards[other], suit)

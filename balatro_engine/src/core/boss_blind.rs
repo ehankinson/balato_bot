@@ -366,9 +366,9 @@ impl BlindState {
             _ => return false,
         };
         let matches_suit = |suit| {
-            card.enhancement() != Enhancement::Stone
-                && (card.enhancement() == Enhancement::Wild
-                    || modifiers.suits_match(card.suit(), suit))
+            card.enhancement() != Enhancement::Stone as u16
+                && (card.enhancement() == Enhancement::Wild as u16
+                    || modifiers.suits_match(card.suit(), suit as u16))
         };
         match boss {
             BossBlinds::Club => matches_suit(Suit::Clubs),

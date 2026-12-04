@@ -1,6 +1,6 @@
 use itertools::{Itertools, iproduct};
 
-use balatro_engine::{BASE_HAND_SCORES, Card, Deck, Hand, PokerHand, Rank, Suit};
+use balatro_engine::{BASE_HAND_SCORES, Deck, Hand, PokerHand, Rank, Suit};
 use strum::IntoEnumIterator;
 
 const VALID_STRAIGHTS: [Rank; 14] = [
@@ -40,11 +40,11 @@ pub fn card_probability(hand: Hand, deck: Deck) {
 fn generate_n_of_a_kind(hand: &Hand, k: usize, possible_hands: &mut Vec<[u16; 5]>) {
     let cards = hand.cards();
     for card in cards {
-        let rank = card.rank;
+        let rank = card.rank();
         let rank_cards: Vec<u16> = cards
             .iter()
-            .filter(|card| card.rank == rank)
-            .map(|card| card.id)
+            .filter(|card| card.rank() == rank)
+            .map(|card| card.id())
             .collect();
         if rank_cards.len() < k {
             continue;
@@ -62,7 +62,7 @@ fn generate_flush(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
     let cards = hand.cards();
     let mut suits = [0u16; 4];
     for card in cards {
-        suits[card.suit as usize] += 1;
+        suits[card.suit() as usize] += 1;
     }
 
     for suit in Suit::iter() {
@@ -72,8 +72,8 @@ fn generate_flush(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
 
         let suit_cards: Vec<u16> = cards
             .iter()
-            .filter(|card| card.suit == suit)
-            .map(|card| card.id)
+            .filter(|card| card.suit() == suit as u16)
+            .map(|card| card.id())
             .collect();
 
         possible_hands.extend(
@@ -126,12 +126,12 @@ fn generate_straights(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
         }
 
         for card in cards {
-            let index = rank_indecies[card.rank as usize - 2];
+            let index = rank_indecies[card.rank() as usize - 2];
             if index > 0 {
                 if values[index - 1].is_empty() {
                     straight_count += 1;
                 }
-                values[index - 1].push(card.id);
+                values[index - 1].push(card.id());
             }
         }
 
@@ -215,7 +215,7 @@ pub fn generate_possible_hands(possible_hands: &mut Vec<[u16; 5]>, hand: &Hand) 
 
     let mut rank_count: [Vec<u16>; 13] = Default::default();
     for card in hand.cards() {
-        rank_count[card.rank as usize - 2].push(card.id);
+        rank_count[card.rank() as usize - 2].push(card.id());
     }
 
     generate_two_pair(possible_hands, &rank_count);
@@ -303,4 +303,48 @@ pub fn determine_poker_hand(hand: &[u16; 5]) -> PokerHand {
     };
 
     hand
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balatro_engine::{Card, Edition, Enhancement, Seal};
+
+    fn card(rank: Rank, suit: Suit) -> Card {
+        Card::new(rank, suit, Enhancement::None, Edition::None, Seal::None)
+    }
+
+    #[test]
+    fn generated_pairs_keep_packed_card_ids() {
+        let mut hand = Hand::new();
+        hand.add_card(card(Rank::Ace, Suit::Hearts));
+        hand.add_card(card(Rank::Ace, Suit::Spades));
+        let expected = [hand.cards()[0].id(), hand.cards()[1].id(), 0, 0, 0];
+        let mut candidates = Vec::new();
+        generate_possible_hands(&mut candidates, &hand);
+        assert!(!candidates.is_empty());
+        assert!(candidates.iter().all(|candidate| *candidate == expected));
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| determine_poker_hand(candidate) == PokerHand::Pair)
+        );
+    }
+
+    #[test]
+    fn generated_flushes_require_five_matching_packed_suits() {
+        let mut hand = Hand::new();
+        for rank in [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten] {
+            hand.add_card(card(rank, Suit::Hearts));
+        }
+        let mut candidates = Vec::new();
+        generate_possible_hands(&mut candidates, &hand);
+        assert_eq!(candidates.len(), 1);
+        let expected = std::array::from_fn(|index| hand.cards()[index].id());
+        assert_eq!(candidates[0], expected);
+
+        hand.card_mut(4).unwrap().set_suit(Suit::Spades);
+        generate_possible_hands(&mut candidates, &hand);
+        assert!(candidates.is_empty());
+    }
 }

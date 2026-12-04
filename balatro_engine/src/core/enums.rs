@@ -34,12 +34,82 @@ pub enum Rank {
     Ace = 14,
 }
 
+impl Rank {
+    /// Returns the variant name for an unpacked value, or `Unknown` if invalid.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            x if x == Self::Two as u16 => "Two",
+            x if x == Self::Three as u16 => "Three",
+            x if x == Self::Four as u16 => "Four",
+            x if x == Self::Five as u16 => "Five",
+            x if x == Self::Six as u16 => "Six",
+            x if x == Self::Seven as u16 => "Seven",
+            x if x == Self::Eight as u16 => "Eight",
+            x if x == Self::Nine as u16 => "Nine",
+            x if x == Self::Ten as u16 => "Ten",
+            x if x == Self::Jack as u16 => "Jack",
+            x if x == Self::Queen as u16 => "Queen",
+            x if x == Self::King as u16 => "King",
+            x if x == Self::Ace as u16 => "Ace",
+            _ => "Unknown",
+        }
+    }
+
+    pub(crate) fn from_card_id(card_id: u16) -> Rank {
+        match ((card_id >> 11) & 0x0f) as u8 {
+            2 => Rank::Two,
+            3 => Rank::Three,
+            4 => Rank::Four,
+            5 => Rank::Five,
+            6 => Rank::Six,
+            7 => Rank::Seven,
+            8 => Rank::Eight,
+            9 => Rank::Nine,
+            10 => Rank::Ten,
+            11 => Rank::Jack,
+            12 => Rank::Queen,
+            13 => Rank::King,
+            14 => Rank::Ace,
+            _ => unreachable!("card IDs must contain a valid rank"),
+        }
+    }
+
+    pub fn base_chips(rank: u16) -> u16 {
+        match rank {
+            11 | 12 | 13 => 10,
+            14 => 11,
+            _ => rank,
+        }
+    }
+
+    pub fn is_face_card(rank: u16) -> bool {
+        matches!(rank, 11 | 12 | 13)
+    }
+
+    pub fn is_low_card(rank: u16) -> bool {
+        matches!(rank, 2 | 3 | 4 | 5)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, PartialOrd, Ord, EnumIter)]
 pub enum Suit {
     Hearts = 0,
     Diamonds = 1,
     Clubs = 2,
     Spades = 3,
+}
+
+impl Suit {
+    /// Returns the variant name for an unpacked value, or `Unknown` if invalid.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            x if x == Self::Hearts as u16 => "Hearts",
+            x if x == Self::Diamonds as u16 => "Diamonds",
+            x if x == Self::Clubs as u16 => "Clubs",
+            x if x == Self::Spades as u16 => "Spades",
+            _ => "Unknown",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -55,6 +125,29 @@ pub enum Enhancement {
     Steel = 8,
 }
 
+impl Enhancement {
+    /// Returns the variant name for an unpacked value, or `Unknown` if invalid.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            x if x == Self::None as u16 => "None",
+            x if x == Self::Stone as u16 => "Stone",
+            x if x == Self::Gold as u16 => "Gold",
+            x if x == Self::Bonus as u16 => "Bonus",
+            x if x == Self::Mult as u16 => "Mult",
+            x if x == Self::Wild as u16 => "Wild",
+            x if x == Self::Lucky as u16 => "Lucky",
+            x if x == Self::Glass as u16 => "Glass",
+            x if x == Self::Steel as u16 => "Steel",
+            _ => "Unknown",
+        }
+    }
+
+    pub const BONUS: u16 = Self::Bonus as u16;
+    pub const MULT: u16 = Self::Mult as u16;
+    pub const GLASS: u16 = Self::Glass as u16;
+    pub const STONE: u16 = Self::Stone as u16;
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Seal {
     None = 0,
@@ -64,12 +157,44 @@ pub enum Seal {
     Red = 4,
 }
 
+impl Seal {
+    pub const RED: u16 = Seal::Red as u16;
+    /// Returns the variant name for an unpacked value, or `Unknown` if invalid.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            x if x == Self::None as u16 => "None",
+            x if x == Self::Gold as u16 => "Gold",
+            x if x == Self::Purple as u16 => "Purple",
+            x if x == Self::Blue as u16 => "Blue",
+            x if x == Self::Red as u16 => "Red",
+            _ => "Unknown",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Edition {
     None = 0,
     Foil = 1,
     Holographic = 2,
     Polychrome = 3,
+}
+
+impl Edition {
+    /// Returns the variant name for an unpacked value, or `Unknown` if invalid.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            x if x == Self::None as u16 => "None",
+            x if x == Self::Foil as u16 => "Foil",
+            x if x == Self::Holographic as u16 => "Holographic",
+            x if x == Self::Polychrome as u16 => "Polychrome",
+            _ => "Unknown",
+        }
+    }
+
+    pub const FOIL: u16 = Edition::Foil as u16;
+    pub const HOLOGRAPHIC: u16 = Edition::Holographic as u16;
+    pub const POLYCHROME: u16 = Edition::Polychrome as u16;
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -427,43 +552,6 @@ impl PokerHand {
         PokerHand::FlushHouse,
         PokerHand::FlushFive,
     ];
-}
-
-impl Rank {
-    pub(crate) fn from_card_id(card_id: u16) -> Rank {
-        match ((card_id >> 11) & 0x0f) as u8 {
-            2 => Rank::Two,
-            3 => Rank::Three,
-            4 => Rank::Four,
-            5 => Rank::Five,
-            6 => Rank::Six,
-            7 => Rank::Seven,
-            8 => Rank::Eight,
-            9 => Rank::Nine,
-            10 => Rank::Ten,
-            11 => Rank::Jack,
-            12 => Rank::Queen,
-            13 => Rank::King,
-            14 => Rank::Ace,
-            _ => unreachable!("card IDs must contain a valid rank"),
-        }
-    }
-
-    pub fn base_chips(&self) -> u8 {
-        match self {
-            Rank::King | Rank::Queen | Rank::Jack => 10,
-            Rank::Ace => 11,
-            _ => *self as u8,
-        }
-    }
-
-    pub fn is_face_card(&self) -> bool {
-        matches!(self, Rank::King | Rank::Queen | Rank::Jack)
-    }
-
-    pub fn is_low_card(&self) -> bool {
-        matches!(self, Rank::Two | Rank::Three | Rank::Four | Rank::Five)
-    }
 }
 
 pub const ALL_RANKS: [Rank; 13] = [

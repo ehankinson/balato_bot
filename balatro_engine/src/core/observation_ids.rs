@@ -20,64 +20,24 @@ pub(super) fn poker_hand(value: PokerHand) -> i32 {
     }
 }
 
-pub(super) fn rank(value: Rank) -> i32 {
-    match value {
-        Rank::Two => 2,
-        Rank::Three => 3,
-        Rank::Four => 4,
-        Rank::Five => 5,
-        Rank::Six => 6,
-        Rank::Seven => 7,
-        Rank::Eight => 8,
-        Rank::Nine => 9,
-        Rank::Ten => 10,
-        Rank::Jack => 11,
-        Rank::Queen => 12,
-        Rank::King => 13,
-        Rank::Ace => 14,
-    }
+pub(super) fn rank(value: u16) -> i32 {
+    i32::from(value)
 }
 
-pub(super) fn suit(value: Suit) -> i32 {
-    match value {
-        Suit::Hearts => 0,
-        Suit::Diamonds => 1,
-        Suit::Clubs => 2,
-        Suit::Spades => 3,
-    }
+pub(super) fn suit(value: u16) -> i32 {
+    i32::from(value)
 }
 
-pub(super) fn enhancement(value: Enhancement) -> i32 {
-    match value {
-        Enhancement::None => 0,
-        Enhancement::Stone => 1,
-        Enhancement::Gold => 2,
-        Enhancement::Bonus => 3,
-        Enhancement::Mult => 4,
-        Enhancement::Wild => 5,
-        Enhancement::Lucky => 6,
-        Enhancement::Glass => 7,
-        Enhancement::Steel => 8,
-    }
+pub(super) fn enhancement(value: u16) -> i32 {
+    i32::from(value)
 }
 
-pub(super) fn seal(value: Seal) -> i32 {
-    match value {
-        Seal::None => 0,
-        Seal::Gold => 1,
-        Seal::Purple => 2,
-        Seal::Blue => 3,
-        Seal::Red => 4,
-    }
+pub(super) fn seal(value: u16) -> i32 {
+    i32::from(value)
 }
 
-pub(super) fn edition(value: Edition) -> i32 {
-    match value {
-        Edition::None => 0,
-        Edition::Foil => 1,
-        Edition::Holographic => 2,
-        Edition::Polychrome => 3,
-    }
+pub(super) fn edition(value: u16) -> i32 {
+    i32::from(value)
 }
 
 pub(super) fn decks(value: Decks) -> i32 {

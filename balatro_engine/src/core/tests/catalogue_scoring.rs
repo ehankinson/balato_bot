@@ -56,13 +56,13 @@ fn tr07_hiker_grows_only_the_scored_physical_card_and_survives_redraw() {
     let mut h = hand([card(Rank::Two, Suit::Clubs), card(Rank::Two, Suit::Clubs)]);
     s.play_hand(&mut h, vec![0]).unwrap();
     assert_eq!(
-        s.deck.discarded_cards()[0].scoring_values().chips,
-        17,
+        s.deck.discarded_cards()[0].scoring_values.chips,
+        17.0,
         "rank 2 plus permanent 15"
     );
     assert_eq!(
-        h.cards()[0].scoring_values().chips,
-        2,
+        h.cards()[0].scoring_values.chips,
+        2.0,
         "identical unplayed card has no bonus"
     );
     s.deck
@@ -175,7 +175,10 @@ fn sc03_chad_repeats_ticket_payout_without_repeating_midas_transformation() {
         s.play_hand(&mut hand([card(Rank::King, Suit::Clubs)]), vec![0])
             .unwrap();
         assert_eq!(s.money, 12);
-        assert_eq!(s.deck.discarded_cards()[0].enhancement(), Enhancement::Gold);
+        assert_eq!(
+            s.deck.discarded_cards()[0].enhancement(),
+            Enhancement::Gold as u16
+        );
     }
 }
 
@@ -196,14 +199,14 @@ fn sc05_midas_vampire_order_preserves_seals_and_editions() {
         assert_eq!(
             result.enhancement(),
             if reversed {
-                Enhancement::Gold
+                Enhancement::Gold as u16
             } else {
-                Enhancement::None
+                Enhancement::None as u16
             }
         );
         assert_eq!(
             (result.seal(), result.edition()),
-            (Seal::Red, Edition::Foil)
+            (Seal::Red as u16, Edition::Foil as u16)
         );
     }
 }
@@ -220,13 +223,16 @@ fn sc06_dna_copies_the_enhancement_visible_at_its_position_before_vampire() {
         two.set_enhancement(Enhancement::Bonus);
         let mut h = hand([two]);
         let score = s.play_hand(&mut h, vec![0]).unwrap();
-        assert_eq!(s.deck.discarded_cards()[0].enhancement(), Enhancement::None);
+        assert_eq!(
+            s.deck.discarded_cards()[0].enhancement(),
+            Enhancement::None as u16
+        );
         assert_eq!(
             h.cards()[0].enhancement(),
             if reversed {
-                Enhancement::None
+                Enhancement::None as u16
             } else {
-                Enhancement::Bonus
+                Enhancement::Bonus as u16
             }
         );
         near(score.mult, 1.1);
@@ -609,7 +615,7 @@ fn su01_pareidolia_sock_and_smiley_repeat_face_mult_without_rewriting_rank() {
             (score.chips, score.mult),
             if pareidolia { (9, 11.0) } else { (7, 1.0) }
         );
-        assert_eq!(s.deck.discarded_cards()[0].rank(), Rank::Two);
+        assert_eq!(s.deck.discarded_cards()[0].rank(), Rank::Two as u16);
     }
 }
 
@@ -625,7 +631,7 @@ fn su03_smeared_lets_lusty_and_greedy_both_score_one_diamond() {
             .play_hand(&mut hand([card(Rank::Two, Suit::Diamonds)]), vec![0])
             .unwrap();
         assert_eq!(score.mult, if smeared { 7.0 } else { 4.0 });
-        assert_eq!(s.deck.discarded_cards()[0].suit(), Suit::Diamonds);
+        assert_eq!(s.deck.discarded_cards()[0].suit(), Suit::Diamonds as u16);
     }
 }
 
@@ -706,7 +712,10 @@ fn copied_vampire_does_not_strip_midas_gold_at_the_copy_position() {
         .play_hand(&mut hand([card(Rank::King, Suit::Clubs)]), vec![0])
         .unwrap();
     near(score.mult, 1.0);
-    assert_eq!(s.deck.discarded_cards()[0].enhancement(), Enhancement::Gold);
+    assert_eq!(
+        s.deck.discarded_cards()[0].enhancement(),
+        Enhancement::Gold as u16
+    );
 }
 
 #[test]
@@ -725,8 +734,8 @@ fn hiker_grows_after_the_card_scores_and_copy_adds_its_own_bonus() {
             "new permanent bonuses apply to later activations"
         );
         assert_eq!(
-            s.deck.discarded_cards()[0].scoring_values().chips,
-            if copied { 12 } else { 7 }
+            s.deck.discarded_cards()[0].scoring_values.chips,
+            if copied { 12.0 } else { 7.0 }
         );
     }
 }
@@ -744,7 +753,7 @@ fn debuffed_scoring_card_does_not_grow_hiker_or_wee() {
     );
     let mut original = s.deck.discarded_cards()[0].clone();
     original.set_debuffed(false);
-    assert_eq!(original.scoring_values().chips, 2);
+    assert_eq!(original.scoring_values.chips, 2.0);
     s.begin_blind_as(BlindKind::Big);
     s.blind.score_requirement = u64::MAX;
     assert_eq!(

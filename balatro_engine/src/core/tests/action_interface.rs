@@ -61,7 +61,7 @@ fn snapshot(game: &Game) -> String {
                     card.id(),
                     card.is_face_down(),
                     card.is_debuffed(),
-                    card.scoring_values(),
+                    card.scoring_values,
                     card.was_played_in_ante(game.state.counters.ante),
                 )
             })
@@ -852,7 +852,7 @@ fn targeted_mutation_refreshes_visible_boss_debuffs_before_the_next_decision() {
         target: ConsumableTarget::hand(vec![0]),
     })
     .unwrap();
-    assert_eq!(game.hand.cards()[0].suit(), Suit::Hearts);
+    assert_eq!(game.hand.cards()[0].suit(), Suit::Hearts as u16);
     assert!(!game.hand.cards()[0].is_debuffed());
 }
 

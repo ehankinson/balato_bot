@@ -1,5 +1,7 @@
 //! Independently owned numeric observations of a decision boundary. Encoding
 //! borrows Game immutably and never advances automatic work or consumes RNG.
+//! Card numeric rows use cached scores, including intrinsic effects and permanent
+//! bonuses; deck catalogue rows retain the saved scores of concealed cards.
 use crate::core::blind::BlindKind;
 use crate::core::card::{Card, CardProperties};
 use crate::core::consumable::OwnedConsumable;
@@ -456,12 +458,13 @@ fn encode_joker_values(
 }
 
 fn card_categories(properties: &CardProperties) -> [i32; 5] {
+    let bits = properties.card_information;
     [
-        ids::rank(properties.rank),
-        ids::suit(properties.suit),
-        ids::enhancement(properties.enhancement),
-        ids::edition(properties.edition),
-        ids::seal(properties.seal),
+        ids::rank(bits >> 11),
+        ids::suit((bits >> 9) & 0b11),
+        ids::enhancement((bits >> 5) & 0b1111),
+        ids::edition(bits & 0b11),
+        ids::seal((bits >> 2) & 0b111),
     ]
 }
 
@@ -475,7 +478,11 @@ fn hand_row(card: &Card, forced: bool) -> Result<Row<5, 3, 3>, ObservationError>
     if !card.is_face_down() {
         row.cat = card_categories(&card.inspectable_properties());
         row.cat_visible.fill(true);
-        let score = card.scoring_values();
+        let score = if card.is_debuffed() {
+            crate::core::card::ScoringValues::default()
+        } else {
+            card.scoring_values
+        };
         row.num = [
             log_number(f64::from(score.chips))?,
             log_number(f64::from(score.add_mult))?,
@@ -527,9 +534,9 @@ fn encode_deck(game: &Game, observation: &mut Observation) -> Result<(), Observa
         )?;
         let properties = card.inspectable_properties();
         let raw = [
-            f64::from(properties.bonuses.chips),
-            f64::from(properties.bonuses.add_mult),
-            f64::from(properties.bonuses.x_mult),
+            f64::from(properties.scoring_values.chips),
+            f64::from(properties.scoring_values.add_mult),
+            f64::from(properties.scoring_values.x_mult),
         ];
         let num = [
             log_number(raw[0])?,

@@ -62,7 +62,7 @@ fn de02_marble_stone_card_keeps_its_stone_joker_contribution_after_moving_zones(
         .deck
         .cards()
         .iter()
-        .position(|c| c.enhancement() == Enhancement::Stone)
+        .position(|c| c.enhancement() == Enhancement::Stone as u16)
         .unwrap();
     let stone = s.deck.remove_card_at(index).unwrap();
     let mut h = Hand::new();
@@ -102,15 +102,15 @@ fn de04_cloud_nine_settles_all_owned_zones_and_excludes_destroyed_nines() {
         let mut s = state(&[JokerKind::Cloud9]);
         let mut h = deal(&mut s);
         for card in s.deck.cards().iter().chain(h.cards()) {
-            assert_eq!(card.enhancement(), Enhancement::None);
+            assert_eq!(card.enhancement(), Enhancement::None as u16);
         }
         for i in 0..usize::from(s.deck.size()) {
-            if s.deck.card(i).unwrap().rank() == Rank::Nine {
+            if s.deck.card(i).unwrap().rank() == Rank::Nine as u16 {
                 s.deck.card_mut(i).unwrap().set_rank(Rank::Three);
             }
         }
         for card in h.cards_mut() {
-            if card.rank() == Rank::Nine {
+            if card.rank() == Rank::Nine as u16 {
                 card.set_rank(Rank::Three);
             }
         }
