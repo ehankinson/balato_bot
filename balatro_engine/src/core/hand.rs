@@ -1,78 +1,80 @@
+//! Lightweight hand entries and operations on `Vec<HandCard>`.
+//! Full cards belong to `Deck`; use `Deck::update_card` to synchronize an entry's
+//! packed information and the deck's packed-ID lookup when changing properties.
+
 use crate::core::card::Card;
+use crate::core::deck::Deck;
 use std::cmp::Reverse;
 
-pub struct Hand {
-    cards: Vec<Card>,
+/// Packed properties for hand detection, plus the stable slot of this occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandCard {
+    pub information: u16,
+    pub slot: usize,
 }
 
-impl Hand {
-    pub fn new() -> Hand {
-        Hand { cards: Vec::new() }
+impl HandCard {
+    pub fn id(&self) -> u16 {
+        self.information
     }
-
-    pub fn sort(&mut self) {
-        self.cards.sort_by_key(|card| (Reverse(card.rank()), card.suit()));
+    pub fn rank(&self) -> u16 {
+        self.information >> 11
     }
-
-    pub fn hand_size(&self) -> usize {
-        self.cards.len()
+    pub fn suit(&self) -> u16 {
+        (self.information >> 9) & 3
     }
-
-    pub fn cards(&self) -> &[Card] {
-        &self.cards
+    pub fn enhancement(&self) -> u16 {
+        (self.information >> 5) & 15
     }
-
-    pub fn cards_mut(&mut self) -> &mut [Card] {
-        &mut self.cards
+    pub fn seal(&self) -> u16 {
+        (self.information >> 2) & 7
     }
-
-    pub fn card(&self, index: usize) -> Option<&Card> {
-        self.cards.get(index)
+    pub fn edition(&self) -> u16 {
+        self.information & 3
     }
+}
 
-    pub fn card_mut(&mut self, index: usize) -> Option<&mut Card> {
-        self.cards.get_mut(index)
+/// Resolve card state only at boundaries that need full properties.
+pub(crate) fn resolve(cards: &[HandCard], deck: &Deck) -> Vec<Card> {
+    cards
+        .iter()
+        .map(|entry| deck.card(entry.slot).expect("live hand slot").clone())
+        .collect()
+}
+
+pub(crate) fn update_all(
+    cards: &mut [HandCard],
+    deck: &mut Deck,
+    mut update: impl FnMut(&mut Card),
+) {
+    for entry in cards {
+        deck.update_card(entry, |card| update(card))
+            .expect("live hand slot");
     }
+}
 
-    pub fn remove_card_at(&mut self, index: usize) -> Option<Card> {
-        (index < self.cards.len()).then(|| self.cards.remove(index))
+pub(crate) fn sort(cards: &mut [HandCard]) {
+    cards.sort_by_key(|card| (Reverse(card.rank()), card.suit()));
+}
+
+pub(crate) fn select(cards: &mut Vec<HandCard>, mut positions: Vec<usize>) -> Vec<HandCard> {
+    positions.sort_unstable();
+    if !crate::core::selection::valid_indices(&positions, cards.len()) {
+        return Vec::new();
     }
-
-    pub fn add_card(&mut self, card: Card) {
-        self.cards.push(card);
+    let mut selected = Vec::with_capacity(positions.len());
+    for &position in positions.iter().rev() {
+        selected.push(cards.remove(position));
     }
+    selected.reverse();
+    selected
+}
 
-    pub fn select_cards(&mut self, mut positions: Vec<usize>) -> Vec<Card> {
-        positions.sort_unstable();
-
-        if !crate::core::selection::valid_indices(&positions, self.cards.len()) {
-            return Vec::new();
-        }
-
-        let mut selected = Vec::with_capacity(positions.len());
-        for &position in positions.iter().rev() {
-            selected.push(self.cards.remove(position));
-        }
-        selected.reverse();
-        selected
+pub(crate) fn reorder(cards: &mut Vec<HandCard>, order: &[usize]) -> bool {
+    if !crate::core::selection::valid_permutation(order, cards.len()) {
+        return false;
     }
-
-    pub fn reorder(&mut self, order: &[usize]) -> bool {
-        if !crate::core::selection::valid_permutation(order, self.cards.len()) {
-            return false;
-        }
-        let mut old = std::mem::take(&mut self.cards)
-            .into_iter()
-            .map(Some)
-            .collect::<Vec<_>>();
-        self.cards = order
-            .iter()
-            .map(|&index| old[index].take().unwrap())
-            .collect();
-        true
-    }
-
-    pub fn take_cards(&mut self) -> Vec<Card> {
-        std::mem::take(&mut self.cards)
-    }
+    let old = cards.clone();
+    *cards = order.iter().map(|&index| old[index]).collect();
+    true
 }

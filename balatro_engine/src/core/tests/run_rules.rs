@@ -71,9 +71,9 @@ fn complete_seeded_blind_cycles_advance_only_after_the_boss_shop() {
         .unwrap();
     assert_eq!(game.state.blind.score_requirement, 800);
     assert_eq!(
-        game.hand.cards().len()
+        hand::resolve(&game.hand, &game.state.deck).len()
             + game.state.deck.cards().len()
-            + game.state.deck.discarded_cards().len(),
+            + game.state.discarded_cards(&game.hand).len(),
         52
     );
 }
@@ -92,7 +92,7 @@ fn replayed_and_out_of_order_blinds_are_rejected_without_mutation() {
         );
         assert_eq!(game.state.money, before);
         assert_eq!(game.state.counters.blinds_skipped, 0);
-        assert_eq!(game.hand.hand_size(), 0);
+        assert_eq!(game.hand.len(), 0);
     }
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
@@ -143,8 +143,14 @@ fn cycle_is_deterministic_for_identical_seed_and_actions() {
         assert_eq!(left.state.ante_voucher, right.state.ante_voucher);
         assert_eq!(left.state.money, right.state.money);
         assert_eq!(
-            left.hand.cards().iter().map(Card::id).collect::<Vec<_>>(),
-            right.hand.cards().iter().map(Card::id).collect::<Vec<_>>()
+            hand::resolve(&left.hand, &left.state.deck)
+                .iter()
+                .map(Card::id)
+                .collect::<Vec<_>>(),
+            hand::resolve(&right.hand, &right.state.deck)
+                .iter()
+                .map(Card::id)
+                .collect::<Vec<_>>()
         );
     }
     assert_eq!(left.state.counters.ante, 3);
@@ -153,7 +159,9 @@ fn cycle_is_deterministic_for_identical_seed_and_actions() {
 #[test]
 fn empty_initial_draw_is_a_terminal_loss_and_cannot_pay_or_take_actions() {
     let mut game = Game::new(705);
-    game.state.deck.remove_cards(52);
+    for entry in game.state.deck.draw_cards(52) {
+        game.state.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         game.apply_action(GameAction::SelectBlind(BlindKind::Small)),
         Ok(DecisionPoint::RunComplete)
@@ -191,7 +199,9 @@ fn initial_empty_deck_does_not_consume_mr_bones_or_generate_rewards() {
     game.state
         .jokers
         .add(Joker::create_joker(JokerKind::MrBones));
-    game.state.deck.remove_cards(52);
+    for entry in game.state.deck.draw_cards(52) {
+        game.state.deck.remove_card_from_deck(entry);
+    }
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::RunComplete);
@@ -285,7 +295,10 @@ fn checkered_and_abandoned_deck_composition_reaches_actual_draws() {
         let mut game = Game::with_rules(709, deck, Stakes::White);
         game.apply_action(GameAction::SelectBlind(BlindKind::Small))
             .unwrap();
-        for card in game.hand.cards().iter().chain(game.state.deck.cards()) {
+        for card in hand::resolve(&game.hand, &game.state.deck)
+            .iter()
+            .chain(game.state.deck.cards())
+        {
             if deck == Decks::Checkered {
                 assert!([Suit::Hearts as u16, Suit::Spades as u16].contains(&(card.suit())));
             } else {
@@ -300,14 +313,23 @@ fn erratic_deck_is_seeded_and_keeps_fifty_two_physical_cards() {
     let left = GameState::with_rules(710, Decks::Erratic, Stakes::White);
     let right = GameState::with_rules(710, Decks::Erratic, Stakes::White);
     assert_eq!(
-        left.deck.cards().iter().map(Card::id).collect::<Vec<_>>(),
-        right.deck.cards().iter().map(Card::id).collect::<Vec<_>>()
+        left.deck
+            .cards()
+            .into_iter()
+            .map(Card::id)
+            .collect::<Vec<_>>(),
+        right
+            .deck
+            .cards()
+            .into_iter()
+            .map(Card::id)
+            .collect::<Vec<_>>()
     );
     assert_eq!(left.deck.size(), 52);
     assert!(
         left.deck
             .cards()
-            .iter()
+            .into_iter()
             .map(Card::id)
             .collect::<std::collections::HashSet<_>>()
             .len()
@@ -369,7 +391,7 @@ fn normal_and_green_payouts_include_resources_and_green_ignores_interest_voucher
         state.blind.hands_remaining = 2;
         state.blind.discards_remaining = 1;
         state.blind.chips_scored = state.blind.score_requirement;
-        let payout = state.finish_blind(&Hand::new()).unwrap();
+        let payout = state.finish_blind(&Vec::new()).unwrap();
         assert_eq!(payout.interest, if deck == Decks::Green { 0 } else { 10 });
         assert_eq!(payout.hand_money, if deck == Decks::Green { 4 } else { 2 });
         assert_eq!(
@@ -377,7 +399,7 @@ fn normal_and_green_payouts_include_resources_and_green_ignores_interest_voucher
             if deck == Decks::Green { 1 } else { 0 }
         );
         assert_eq!(payout.total, if deck == Decks::Green { 8 } else { 15 });
-        assert!(state.finish_blind(&Hand::new()).is_none());
+        assert!(state.finish_blind(&Vec::new()).is_none());
     }
 }
 
@@ -386,13 +408,13 @@ fn anaglyph_gains_one_double_tag_only_at_boss_completion() {
     let mut state = GameState::with_rules(714, Decks::Anaglyph, Stakes::White);
     state.begin_blind_as(BlindKind::Small);
     state.blind.chips_scored = state.blind.score_requirement;
-    state.finish_blind(&Hand::new()).unwrap();
+    state.finish_blind(&Vec::new()).unwrap();
     assert!(state.tags.pending().is_empty());
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Hook));
     state.blind.chips_scored = state.blind.score_requirement;
-    state.finish_blind(&Hand::new()).unwrap();
+    state.finish_blind(&Vec::new()).unwrap();
     assert_eq!(state.tags.pending(), &[SkipTag::Double]);
-    assert!(state.finish_blind(&Hand::new()).is_none());
+    assert!(state.finish_blind(&Vec::new()).is_none());
     assert_eq!(state.tags.pending().len(), 1);
 }
 
@@ -401,14 +423,14 @@ fn plasma_balances_final_score_and_keeps_double_targets_after_boss_disable() {
     let mut state = GameState::with_rules(715, Decks::Plasma, Stakes::White);
     state.begin_blind_as(BlindKind::Small);
     assert_eq!(state.blind.score_requirement, 600);
-    let mut hand = Hand::new();
-    hand.add_card(Card::new(
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(Card::new(
         Rank::King,
         Suit::Clubs,
         Enhancement::Mult,
         Edition::None,
         Seal::None,
-    ));
+    )));
     let score = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!((score.chips, score.mult, score.score), (10, 10.0, 100.0));
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Wall));
@@ -524,14 +546,14 @@ fn perishable_scores_five_rounds_then_stays_debuffed_across_blind_cleanup_and_co
     for round in 0..6 {
         state.begin_blind_as(BlindKind::Small);
         state.blind.score_requirement = 1;
-        let mut hand = Hand::new();
-        hand.add_card(Card::new(
+        let mut hand = Vec::new();
+        hand.push(state.deck.register_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
         let score = state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(score.mult, if round < 5 { 13.5 } else { 1.0 });
         assert_eq!(state.jokers.get(1).unwrap().is_debuffed(), round >= 4);
@@ -549,10 +571,10 @@ fn rental_charges_while_debuffed_before_interest_and_pays_only_once() {
     state.begin_blind_as(BlindKind::Small);
     state.jokers.get_mut(0).unwrap().set_debuffed(true);
     state.blind.chips_scored = state.blind.score_requirement;
-    let payout = state.finish_blind(&Hand::new()).unwrap();
+    let payout = state.finish_blind(&Vec::new()).unwrap();
     assert_eq!(payout.interest, 1);
     assert_eq!(state.money, 15);
-    assert!(state.finish_blind(&Hand::new()).is_none());
+    assert!(state.finish_blind(&Vec::new()).is_none());
     assert_eq!(state.money, 15);
 }
 
@@ -568,7 +590,7 @@ fn hex_and_ankh_preserve_eternal_cards_and_ankh_copies_the_selected_card() {
             .add_consumable(Consumable::Spectral(spectral))
             .unwrap();
         state
-            .use_consumable(0, &mut Hand::new(), ConsumableTarget::default())
+            .use_consumable(0, &mut Vec::new(), ConsumableTarget::default())
             .unwrap();
         assert!(state.jokers.as_slice().iter().any(Joker::is_eternal));
         if spectral == Spectral::Ankh {
@@ -637,7 +659,7 @@ fn rental_shop_purchase_costs_one_and_selling_stops_future_charges() {
     assert_eq!(state.money, 4);
     state.begin_blind_as(BlindKind::Small);
     state.blind.chips_scored = state.blind.score_requirement;
-    state.finish_blind(&Hand::new()).unwrap();
+    state.finish_blind(&Vec::new()).unwrap();
     assert_eq!(state.money, 11);
 }
 
@@ -652,19 +674,19 @@ fn expired_passive_and_generation_abilities_stay_inactive_after_cleanup() {
     for _ in 0..5 {
         state.begin_blind_as(BlindKind::Small);
         state.blind.chips_scored = state.blind.score_requirement;
-        state.finish_blind(&Hand::new()).unwrap();
+        state.finish_blind(&Vec::new()).unwrap();
     }
     state.begin_blind_as(BlindKind::Small);
     state.money = 0;
     assert_eq!(state.jokers.modifiers().probability_multiplier, 1.0);
-    let mut hand = Hand::new();
-    hand.add_card(Card::new(
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert!(state.consumables.is_empty());
 }
@@ -691,15 +713,20 @@ fn shop_skips_do_not_age_or_charge_stickers() {
 #[test]
 fn round_started_generators_run_before_initial_empty_hand_loss_resolution() {
     let mut game = Game::new(726);
-    game.state.deck.remove_cards(52);
+    for entry in game.state.deck.draw_cards(52) {
+        game.state.deck.remove_card_from_deck(entry);
+    }
     game.state
         .jokers
         .add(Joker::create_joker(JokerKind::Certificate));
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::PlayingHand);
-    assert_eq!(game.hand.cards().len(), 1);
-    assert_ne!(game.hand.cards()[0].seal(), Seal::None as u16);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 1);
+    assert_ne!(
+        hand::resolve(&game.hand, &game.state.deck)[0].seal(),
+        Seal::None as u16
+    );
     assert_eq!(game.state.counters.life, 1);
 }
 
@@ -715,7 +742,7 @@ fn ankh_with_full_eternal_capacity_fails_without_destroying_or_consuming() {
         .add_consumable(Consumable::Spectral(Spectral::Ankh))
         .unwrap();
     assert_eq!(
-        state.use_consumable(0, &mut Hand::new(), ConsumableTarget::default()),
+        state.use_consumable(0, &mut Vec::new(), ConsumableTarget::default()),
         Err(crate::core::consumable::ConsumableUseError::NoCapacity)
     );
     assert_eq!(state.jokers.as_slice().len(), 5);
@@ -731,26 +758,26 @@ fn held_gold_and_blue_effects_follow_perishable_mime_expiry_at_round_end() {
     for _ in 0..4 {
         state.begin_blind_as(BlindKind::Small);
         state.blind.chips_scored = state.blind.score_requirement;
-        state.finish_blind(&Hand::new()).unwrap();
+        state.finish_blind(&Vec::new()).unwrap();
     }
     state.money = 0;
     state.begin_blind_as(BlindKind::Small);
     state.blind.score_requirement = 1;
-    let mut hand = Hand::new();
-    hand.add_card(Card::new(
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
-    hand.add_card(Card::new(
+    )));
+    hand.push(state.deck.register_card(Card::new(
         Rank::King,
         Suit::Clubs,
         Enhancement::Gold,
         Edition::None,
         Seal::Blue,
-    ));
+    )));
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(state.money, 9, "one Gold payout + reward + unused hands");
     assert_eq!(state.consumables.len(), 1);
@@ -761,15 +788,17 @@ fn tarot_can_be_used_during_play_and_empty_hand_destruction_resolves_loss() {
     let mut game = Game::new(729);
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
-    game.state.deck.remove_cards(52);
-    let mut only_card = Hand::new();
-    only_card.add_card(Card::new(
+    for entry in game.state.deck.draw_cards(52) {
+        game.state.deck.remove_card_from_deck(entry);
+    }
+    let mut only_card = Vec::new();
+    only_card.push(game.state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     game.hand = only_card;
     game.state
         .add_consumable(Consumable::Tarot(Tarot::HangedMan))
@@ -851,7 +880,7 @@ fn zero_hand_budget_at_blind_entry_is_a_terminal_loss_even_with_cards() {
     game.state.blind.hands_per_blind = 0;
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
-    assert_eq!(game.hand.cards().len(), 8);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 8);
     assert_eq!(game.decision_point(), DecisionPoint::RunComplete);
     assert_eq!(game.state.counters.life, 0);
     assert_eq!(game.state.money, 4);

@@ -3,7 +3,7 @@ use crate::core::blind::BlindKind;
 use crate::core::consumable::ConsumableUseSource;
 use crate::core::enums::{BossBlinds, Consumable, Spectral};
 use crate::core::game::{ActionError, ActionKind, DecisionError, DecisionPoint, Game, GameAction};
-use crate::core::hand::Hand;
+use crate::core::hand::HandCard;
 use crate::core::pack::{PackError, PackOption};
 use crate::core::selection::{valid_indices, valid_permutation};
 use crate::core::shop::{ShopError, require_funds};
@@ -83,7 +83,7 @@ impl Game {
         if self.decision_point() == DecisionPoint::RunComplete {
             return Err(ActionError::InvalidPhase);
         }
-        let empty = Hand::new();
+        let empty = Vec::new();
         let hand = self.active_hand().unwrap_or(&empty);
         match action {
             SelectBlind(kind) | SkipBlind(kind) => {
@@ -99,10 +99,7 @@ impl Game {
             }
             PlayCards(indices) | DiscardCards(indices) => {
                 self.require_phase(DecisionPoint::PlayingHand)?;
-                if indices.is_empty()
-                    || indices.len() > 5
-                    || !valid_indices(indices, hand.cards().len())
-                {
+                if indices.is_empty() || indices.len() > 5 || !valid_indices(indices, hand.len()) {
                     return Err(ActionError::InvalidAction);
                 }
                 match action {
@@ -211,7 +208,7 @@ impl Game {
                 if !self.has_active_hand() {
                     return Err(ActionError::InvalidPhase);
                 }
-                if !valid_permutation(order, hand.cards().len()) {
+                if !valid_permutation(order, hand.len()) {
                     return Err(ActionError::InvalidAction);
                 }
             }
@@ -280,7 +277,7 @@ impl Game {
         if source.is_some() && !kind.has_source() {
             return Err(ActionError::InvalidAction);
         }
-        let empty = Hand::new();
+        let empty = Vec::new();
         let hand = self.active_hand().unwrap_or(&empty);
         let mut result = ActionConstraints {
             source_mask: vec![],
@@ -391,8 +388,8 @@ impl Game {
                         self.state.blind.discards_remaining > 0
                     };
                 result.target_collection = TargetCollection::Hand;
-                result.target_mask = vec![available; hand.cards().len()];
-                result.required_targets = vec![false; hand.cards().len()];
+                result.target_mask = vec![available; hand.len()];
+                result.required_targets = vec![false; hand.len()];
                 if available
                     && kind == PlayCards
                     && !self.state.blind.boss_ability_disabled
@@ -407,7 +404,7 @@ impl Game {
                         }
                     }
                 }
-                result.count_mask = (0..=hand.cards().len())
+                result.count_mask = (0..=hand.len())
                     .map(|count| available && (1..=5).contains(&count))
                     .collect();
                 result.available = result.count_mask.iter().any(|count| *count);
@@ -418,9 +415,9 @@ impl Game {
                     result.ordered = limits.ordered;
                     if limits.maximum > 0 {
                         result.target_collection = TargetCollection::Hand;
-                        result.target_mask = vec![source_feasible; hand.cards().len()];
-                        result.required_targets = vec![false; hand.cards().len()];
-                        result.count_mask = (0..=hand.cards().len())
+                        result.target_mask = vec![source_feasible; hand.len()];
+                        result.required_targets = vec![false; hand.len()];
+                        result.count_mask = (0..=hand.len())
                             .map(|count| {
                                 source_feasible
                                     && (limits.minimum..=limits.maximum).contains(&count)
@@ -433,7 +430,7 @@ impl Game {
                 let (available, length, collection) = if kind == ReorderHand {
                     (
                         self.has_active_hand(),
-                        hand.cards().len(),
+                        hand.len(),
                         PermutationCollection::Hand,
                     )
                 } else {
@@ -542,7 +539,7 @@ impl Game {
     fn public_consumable_availability(
         &self,
         card: Consumable,
-        hand: &Hand,
+        hand: &[HandCard],
         kind: ActionKind,
         index: usize,
     ) -> (bool, bool) {

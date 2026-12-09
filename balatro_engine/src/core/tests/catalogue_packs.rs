@@ -20,14 +20,14 @@ fn pack(g: &mut Game, kind: BoosterPackKind, size: BoosterPackSize) {
 fn score_mult(g: &mut Game) -> f32 {
     g.state.begin_blind_as(BlindKind::Small);
     g.state.blind.score_requirement = u64::MAX;
-    let mut h = Hand::new();
-    h.add_card(Card::new(
+    let mut h = Vec::new();
+    h.push(g.state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     g.state.play_hand(&mut h, vec![0]).unwrap().mult
 }
 
@@ -36,7 +36,7 @@ fn pk03_bean_remaining_bonus_after_one_round_is_four() {
     let mut g = shop_game(&[JokerKind::TurtleBean]);
     g.state.begin_blind_as(BlindKind::Small);
     g.state.blind.chips_scored = g.state.blind.score_requirement;
-    g.state.finish_blind(&Hand::new()).unwrap();
+    g.state.finish_blind(&Vec::new()).unwrap();
     assert_eq!(g.state.hand_size(), 12);
 }
 
@@ -46,7 +46,7 @@ fn pk04_bean_expiry_removes_it_once_and_does_not_keep_shrinking_hand_size() {
     for round in 0..7 {
         g.state.begin_blind_as(BlindKind::Small);
         g.state.blind.chips_scored = g.state.blind.score_requirement;
-        g.state.finish_blind(&Hand::new()).unwrap();
+        g.state.finish_blind(&Vec::new()).unwrap();
         assert_eq!(g.state.hand_size(), 8 + (4i64 - round).max(0));
     }
     assert!(g.state.jokers.as_slice().is_empty());
@@ -237,7 +237,7 @@ fn pk04_selling_bean_after_one_completed_round_restores_exact_base_size() {
     let mut g = shop_game(&[JokerKind::TurtleBean]);
     g.state.begin_blind_as(BlindKind::Small);
     g.state.blind.chips_scored = g.state.blind.score_requirement;
-    g.state.finish_blind(&Hand::new()).unwrap();
+    g.state.finish_blind(&Vec::new()).unwrap();
     g.apply_action(GameAction::SellJoker(0)).unwrap();
     assert_eq!(g.state.hand_size(), 8);
 }

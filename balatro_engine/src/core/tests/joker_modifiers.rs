@@ -21,9 +21,9 @@ fn state_with(kinds: &[JokerKind]) -> GameState {
 }
 
 fn play(state: &mut GameState, cards: &[Card]) -> ScoreResult {
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     for card in cards {
-        hand.add_card(card.clone());
+        hand.push(state.deck.register_card(card.clone()));
     }
     state
         .play_hand(&mut hand, (0..cards.len()).collect())
@@ -96,7 +96,12 @@ fn pareidolia_connects_face_scoring_retriggers_and_transformation() {
     play(&mut state, &[card(Rank::Two, Suit::Clubs)]);
     assert_eq!(state.money, before + 4);
     assert_eq!(
-        state.deck.discarded_cards()[0].enhancement(),
+        state
+            .deck
+            .owned_cards()
+            .find(|card| card.was_played_in_ante(state.counters.ante))
+            .unwrap()
+            .enhancement(),
         Enhancement::Gold as u16
     );
 }
@@ -104,9 +109,9 @@ fn pareidolia_connects_face_scoring_retriggers_and_transformation() {
 #[test]
 fn pareidolia_applies_to_discard_economy_and_ride_the_bus_updates() {
     let mut state = state_with(&[JokerKind::Pareidolia, JokerKind::Faceless]);
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     for rank in [Rank::Two, Rank::Three, Rank::Four] {
-        hand.add_card(card(rank, Suit::Clubs));
+        hand.push(state.deck.register_card(card(rank, Suit::Clubs)));
     }
     let before = state.money;
     state
@@ -134,14 +139,18 @@ fn pareidolia_changes_plant_debuffs_and_mark_draws() {
     assert_eq!((score.chips, score.mult), (5, 1.0));
     let mut state = state_with(&[JokerKind::Pareidolia]);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Mark));
-    let mut hand = Hand::new();
-    state.deal_cards(&mut hand);
-    assert!(hand.cards().iter().all(|card| card.is_face_down()));
-    state.jokers.get_mut(0).unwrap().set_debuffed(true);
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     state.deal_cards(&mut hand);
     assert!(
-        hand.cards()
+        hand::resolve(&hand, &state.deck)
+            .iter()
+            .all(|card| card.is_face_down())
+    );
+    state.jokers.get_mut(0).unwrap().set_debuffed(true);
+    let mut hand = Vec::new();
+    state.deal_cards(&mut hand);
+    assert!(
+        hand::resolve(&hand, &state.deck)
             .iter()
             .any(|card| !card.is_face_down() && !card.is_face_card())
     );
@@ -303,7 +312,7 @@ fn oops_all_sixes_doubles_wheel_of_fortune_and_caps_at_certainty() {
                 .add_consumable(Consumable::Tarot(Tarot::WheelOfFortune))
                 .unwrap();
             state
-                .use_consumable(0, &mut Hand::new(), ConsumableTarget::default())
+                .use_consumable(0, &mut Vec::new(), ConsumableTarget::default())
                 .unwrap();
             successes += usize::from(
                 state
@@ -331,9 +340,13 @@ fn oops_all_sixes_affects_wheel_blind_but_does_not_copy_through_blueprint() {
     state.jokers.add(Joker::create_joker(JokerKind::OopsAll6s));
     state.jokers.add(Joker::create_joker(JokerKind::OopsAll6s));
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Wheel));
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     state.deal_cards(&mut hand);
-    assert!(hand.cards().iter().all(|card| card.is_face_down()));
+    assert!(
+        hand::resolve(&hand, &state.deck)
+            .iter()
+            .all(|card| card.is_face_down())
+    );
 }
 
 #[test]
@@ -446,9 +459,9 @@ fn pareidolia_applies_to_held_economy_and_plant_blocks_it() {
         if plant {
             state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
         }
-        let mut hand = Hand::new();
-        hand.add_card(card(Rank::Two, Suit::Clubs));
-        hand.add_card(card(Rank::Three, Suit::Hearts));
+        let mut hand = Vec::new();
+        hand.push(state.deck.register_card(card(Rank::Two, Suit::Clubs)));
+        hand.push(state.deck.register_card(card(Rank::Three, Suit::Hearts)));
         let before = state.money;
         state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(state.money - before, if plant { 0 } else { 2 });
@@ -470,7 +483,7 @@ fn shortcut_is_used_by_burnt_jokers_discard_hand_detection() {
         let mut state = state_with(&[JokerKind::Shortcut, JokerKind::BurntJoker]);
         state.jokers.get_mut(0).unwrap().set_debuffed(debuffed);
         let before = state.hand_score(PokerHand::Straight).chips;
-        let mut hand = Hand::new();
+        let mut hand = Vec::new();
         for (rank, suit) in [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten]
             .iter()
             .zip([
@@ -481,7 +494,7 @@ fn shortcut_is_used_by_burnt_jokers_discard_hand_detection() {
                 Suit::Hearts,
             ])
         {
-            hand.add_card(card(*rank, suit));
+            hand.push(state.deck.register_card(card(*rank, suit)));
         }
         state
             .discard_selected_cards(&mut hand, vec![0, 1, 2, 3, 4])
@@ -604,11 +617,11 @@ fn selling_face_and_suit_modifiers_recalculates_debuffs_on_already_held_cards() 
     ] {
         let mut state = state_with(&[modifier]);
         state.begin_blind_as(BlindKind::Boss(boss));
-        let mut hand = Hand::new();
-        hand.add_card(card(rank, suit));
-        hand.add_card(card(rank, suit));
+        let mut hand = Vec::new();
+        hand.push(state.deck.register_card(card(rank, suit)));
+        hand.push(state.deck.register_card(card(rank, suit)));
         state.play_hand(&mut hand, vec![0]).unwrap();
-        assert!(hand.cards()[0].is_debuffed());
+        assert!(hand::resolve(&hand, &state.deck)[0].is_debuffed());
         state.sell_joker(0).unwrap();
         let score = state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(score.chips, 7, "{modifier:?}");
@@ -629,7 +642,7 @@ fn blueprint_cannot_double_oops_probability_and_debuffs_restore_base_odds() {
                 .add_consumable(Consumable::Tarot(Tarot::WheelOfFortune))
                 .unwrap();
             state
-                .use_consumable(0, &mut Hand::new(), ConsumableTarget::default())
+                .use_consumable(0, &mut Vec::new(), ConsumableTarget::default())
                 .unwrap();
             successes += usize::from(
                 state
@@ -735,12 +748,21 @@ fn pareidolia_does_not_activate_transformations_or_discard_economy_on_plant_debu
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
     play(&mut state, &[card(Rank::Two, Suit::Hearts)]);
     assert_eq!(
-        state.deck.discarded_cards()[0].enhancement(),
+        state
+            .deck
+            .owned_cards()
+            .find(|card| card.was_played_in_ante(state.counters.ante))
+            .unwrap()
+            .enhancement(),
         Enhancement::None as u16
     );
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     state.deal_cards(&mut hand);
-    assert!(hand.cards().iter().all(|card| card.is_debuffed()));
+    assert!(
+        hand::resolve(&hand, &state.deck)
+            .iter()
+            .all(|card| card.is_debuffed())
+    );
     let before = state.money;
     state
         .discard_selected_cards(&mut hand, vec![0, 1, 2])
@@ -755,15 +777,15 @@ fn pareidolia_does_not_change_ranks_or_rank_specific_joker_conditions() {
         JokerKind::Baron,
         JokerKind::Triboulet,
     ]);
-    let mut hand = Hand::new();
-    hand.add_card(card(Rank::Two, Suit::Clubs));
-    hand.add_card(card(Rank::Three, Suit::Hearts));
-    hand.add_card(card(Rank::Four, Suit::Spades));
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(card(Rank::Two, Suit::Clubs)));
+    hand.push(state.deck.register_card(card(Rank::Three, Suit::Hearts)));
+    hand.push(state.deck.register_card(card(Rank::Four, Suit::Spades)));
     let score = state.play_hand(&mut hand, vec![0, 1]).unwrap();
     assert_eq!(score.hand, PokerHand::HighCard);
     assert_eq!((score.chips, score.mult), (8, 1.0));
-    assert_eq!(state.deck.discarded_cards()[0].rank(), Rank::Two as u16);
-    assert_eq!(state.deck.discarded_cards()[1].rank(), Rank::Three as u16);
+    assert_eq!(state.discarded_cards(&hand)[0].rank(), Rank::Two as u16);
+    assert_eq!(state.discarded_cards(&hand)[1].rank(), Rank::Three as u16);
 }
 
 #[test]

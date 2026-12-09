@@ -4,7 +4,7 @@ use crate::core::enums::{
     ALL_RANKS, ALL_SUITS, Consumable, Edition, Enhancement, Planet, Seal, Spectral, Tarot,
 };
 use crate::core::game::GameState;
-use crate::core::hand::Hand;
+use crate::core::hand::HandCard;
 use crate::core::joker::{Joker, UpdateEvent};
 use crate::core::joker_types::{JokerKind, JokerRarity};
 use crate::core::shop::ShopItem;
@@ -183,7 +183,7 @@ impl PackOpening {
         index: usize,
         target: &ConsumableTarget,
         state: &mut GameState,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
     ) -> Result<(), PackError> {
         let PackOption::Consumable(consumable) = self.option(index)? else {
             return Err(PackError::InvalidSelection);

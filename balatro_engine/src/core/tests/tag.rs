@@ -230,7 +230,7 @@ fn investment_tag_pays_at_the_next_boss_payout() {
     state.blind.chips_scored = state.blind.score_requirement;
     apply_tag(&mut state, SkipTag::Investment);
 
-    let payout = state.finish_blind(&Hand::new()).unwrap();
+    let payout = state.finish_blind(&Vec::new()).unwrap();
 
     assert_eq!(state.money, 4 + i16::from(payout.total));
     assert!(state.money >= 25);

@@ -136,8 +136,8 @@ fn apply_effect(state: &mut GameState, voucher: Vouchers) {
         }
         Vouchers::DirectorsCut => state.boss_rerolls_per_ante = 1,
         Vouchers::Retcon => state.boss_reroll_unlimited = true,
-        Vouchers::PaintBrush => state.deck.adjust_hand_size(1),
-        Vouchers::Palette => state.deck.adjust_hand_size(1),
+        Vouchers::PaintBrush => state.adjust_hand_size(1),
+        Vouchers::Palette => state.adjust_hand_size(1),
         Vouchers::Overstock | Vouchers::OverstockPlus => {
             state.shop.number_of_shop_items = state.shop.number_of_shop_items.saturating_add(1);
         }

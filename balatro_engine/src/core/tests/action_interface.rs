@@ -116,9 +116,24 @@ fn snapshot(game: &Game) -> String {
                 game.state.counters.boss_rerolls_used
             ),
             (
-                cards(game.hand.cards()),
-                cards(game.state.deck.cards()),
-                cards(game.state.deck.discarded_cards())
+                cards(&hand::resolve(&game.hand, &game.state.deck)),
+                cards(
+                    &game
+                        .state
+                        .deck
+                        .cards()
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                ),
+                cards(
+                    &game
+                        .state
+                        .discarded_cards(&game.hand)
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
             ),
             (
                 jokers,
@@ -171,13 +186,19 @@ fn hand_reorder_uses_old_indices_and_preserves_forced_occurrence() {
     let mut game = game_at(DecisionPoint::PlayingHand);
     game.state.blind.kind = BlindKind::Boss(BossBlinds::CeruleanBell);
     game.state.blind.forced_card_index = Some(0);
-    let before = game.hand.cards().iter().map(Card::id).collect::<Vec<_>>();
+    let before = hand::resolve(&game.hand, &game.state.deck)
+        .iter()
+        .map(Card::id)
+        .collect::<Vec<_>>();
     let order = [2, 3, 1, 0, 4, 5, 6, 7];
     let rng = game.state.rng.get_word_pos();
     game.apply_action(GameAction::ReorderHand(order.to_vec()))
         .unwrap();
     assert_eq!(
-        game.hand.cards().iter().map(Card::id).collect::<Vec<_>>(),
+        hand::resolve(&game.hand, &game.state.deck)
+            .iter()
+            .map(Card::id)
+            .collect::<Vec<_>>(),
         order.map(|index| before[index])
     );
     assert_eq!(game.state.blind.forced_card_index, Some(3));
@@ -194,14 +215,14 @@ fn reordered_jokers_change_blueprint_scoring_through_game_dispatch() {
         for kind in [JokerKind::Blueprint, JokerKind::Joker, JokerKind::Greedy] {
             game.state.jokers.add(Joker::create_joker(kind));
         }
-        game.hand = Hand::new();
-        game.hand.add_card(Card::new(
+        game.hand = Vec::new();
+        game.hand.push(game.state.deck.register_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
         if reorder {
             game.apply_action(GameAction::ReorderJokers(vec![2, 1, 0]))
                 .unwrap();
@@ -240,28 +261,28 @@ fn invalid_permutations_and_inactive_hand_reorders_are_atomic() {
             .unwrap();
     }
     let mut empty = game_at(DecisionPoint::PlayingHand);
-    empty.hand.take_cards();
+    std::mem::take(&mut empty.hand);
     empty.apply_action(GameAction::ReorderHand(vec![])).unwrap();
 }
 
 #[test]
 fn hand_indices_do_not_wrap_at_256() {
     let mut game = game_at(DecisionPoint::PlayingHand);
-    game.hand = Hand::new();
+    game.hand = Vec::new();
     for _ in 0..300 {
-        game.hand.add_card(Card::new(
+        game.hand.push(game.state.deck.register_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
     }
-    assert_eq!(game.hand().hand_size(), 300);
+    assert_eq!(game.hand().len(), 300);
     reject_unchanged(&mut game, GameAction::DiscardCards(vec![300]));
     game.apply_action(GameAction::DiscardCards(vec![299]))
         .unwrap();
-    assert_eq!(game.hand().hand_size(), 299);
+    assert_eq!(game.hand().len(), 299);
     game.apply_action(GameAction::PlayCards(vec![298])).unwrap();
     assert_eq!(game.state.blind.hands_remaining, 3);
 }
@@ -302,7 +323,7 @@ fn stale_shop_hands_cannot_be_targeted_or_used_by_automatic_hand_effects() {
     game.state.blind.score_requirement = 0;
     game.apply_action(GameAction::PlayCards(vec![0])).unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::Shop);
-    assert!(!game.hand.cards().is_empty());
+    assert!(!hand::resolve(&game.hand, &game.state.deck).is_empty());
     assert!(game.active_hand().is_none());
     for card in [
         Consumable::Tarot(Tarot::Magician),
@@ -340,16 +361,16 @@ fn arcana_pack_deals_once_and_returns_mutated_generated_cards_on_close() {
             Consumable::Spectral(Spectral::Cryptid),
         ],
     );
-    assert_eq!(game.hand.cards().len(), 8);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 8);
     assert_eq!(game.state.deck.cards().len(), 44);
-    let copied = game.hand.cards()[3].id();
+    let copied = hand::resolve(&game.hand, &game.state.deck)[3].id();
     let rng = game.state.rng.get_word_pos();
     game.apply_action(GameAction::UsePackConsumable {
         index: 0,
         target: ConsumableTarget::hand(vec![0, 3]),
     })
     .unwrap();
-    assert_eq!(game.hand.cards()[0].id(), copied);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck)[0].id(), copied);
     assert_eq!(game.state.rng.get_word_pos(), rng);
     assert_eq!(game.pending_pack().unwrap().opening.choices(), 1);
     game.apply_action(GameAction::UsePackConsumable {
@@ -358,15 +379,15 @@ fn arcana_pack_deals_once_and_returns_mutated_generated_cards_on_close() {
     })
     .unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::Shop);
-    assert!(game.hand.cards().is_empty());
+    assert!(hand::resolve(&game.hand, &game.state.deck).is_empty());
     assert!(game.pending_pack().is_none());
     assert_eq!(game.state.deck.cards().len(), 54);
-    assert!(game.state.deck.discarded_cards().is_empty());
+    assert!(game.state.discarded_cards(&game.hand).is_empty());
     assert!(
         game.state
             .deck
             .cards()
-            .iter()
+            .into_iter()
             .all(|card| !card.is_face_down() && !card.is_debuffed())
     );
     assert!(game.state.consumables.is_empty());
@@ -399,7 +420,7 @@ fn every_pack_consumable_uses_the_game_command_with_valid_targets() {
         });
         assert_eq!(result, Ok(DecisionPoint::Shop), "{card:?}");
         assert!(game.pending_pack().is_none());
-        assert!(game.hand.cards().is_empty());
+        assert!(hand::resolve(&game.hand, &game.state.deck).is_empty());
     }
 }
 
@@ -451,14 +472,14 @@ fn pack_skip_and_failure_preserve_the_remaining_choice_until_commit() {
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
     game.state.blind.score_requirement = u64::MAX;
-    game.hand = Hand::new();
-    game.hand.add_card(Card::new(
+    game.hand = Vec::new();
+    game.hand.push(game.state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     game.apply_action(GameAction::PlayCards(vec![0])).unwrap();
     assert_eq!(
         game.state.blind.chips_scored, 28,
@@ -477,7 +498,7 @@ fn non_hand_packs_do_not_deal_or_accept_hand_uses() {
         let draw = game.state.deck.cards().len();
         open_pack(&mut game, kind, BoosterPackSize::Normal);
         assert!(game.active_hand().is_none());
-        assert!(game.hand.cards().is_empty());
+        assert!(hand::resolve(&game.hand, &game.state.deck).is_empty());
         assert_eq!(game.state.deck.cards().len(), draw);
         game.state
             .add_consumable(Consumable::Tarot(Tarot::Death))
@@ -812,7 +833,7 @@ fn destroying_a_card_remaps_or_reselects_bells_forced_occurrence() {
         let mut game = game_at(DecisionPoint::PlayingHand);
         game.state.blind.kind = BlindKind::Boss(BossBlinds::CeruleanBell);
         game.state.blind.forced_card_index = Some(3);
-        let forced_id = game.hand.cards()[3].id();
+        let forced_id = hand::resolve(&game.hand, &game.state.deck)[3].id();
         game.state
             .add_consumable(Consumable::Tarot(Tarot::HangedMan))
             .unwrap();
@@ -826,12 +847,15 @@ fn destroying_a_card_remaps_or_reselects_bells_forced_occurrence() {
             .blind
             .forced_card_index
             .expect("Bell still forces a surviving occurrence");
-        assert!(forced < game.hand.cards().len());
+        assert!(forced < hand::resolve(&game.hand, &game.state.deck).len());
         if !destroy_forced {
             assert_eq!(forced, 2);
-            assert_eq!(game.hand.cards()[forced].id(), forced_id);
+            assert_eq!(
+                hand::resolve(&game.hand, &game.state.deck)[forced].id(),
+                forced_id
+            );
         }
-        let other = (forced + 1) % game.hand.cards().len();
+        let other = (forced + 1) % hand::resolve(&game.hand, &game.state.deck).len();
         reject_unchanged(&mut game, GameAction::PlayCards(vec![other]));
         game.apply_action(GameAction::PlayCards(vec![forced]))
             .unwrap();
@@ -842,8 +866,18 @@ fn destroying_a_card_remaps_or_reselects_bells_forced_occurrence() {
 fn targeted_mutation_refreshes_visible_boss_debuffs_before_the_next_decision() {
     let mut game = game_at(DecisionPoint::PlayingHand);
     game.state.blind.kind = BlindKind::Boss(BossBlinds::Club);
-    game.hand.card_mut(0).unwrap().set_suit(Suit::Clubs);
-    game.hand.card_mut(0).unwrap().set_debuffed(true);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_suit(Suit::Clubs);
+        })
+        .unwrap();
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_debuffed(true);
+        })
+        .unwrap();
     game.state
         .add_consumable(Consumable::Tarot(Tarot::Sun))
         .unwrap();
@@ -852,8 +886,11 @@ fn targeted_mutation_refreshes_visible_boss_debuffs_before_the_next_decision() {
         target: ConsumableTarget::hand(vec![0]),
     })
     .unwrap();
-    assert_eq!(game.hand.cards()[0].suit(), Suit::Hearts as u16);
-    assert!(!game.hand.cards()[0].is_debuffed());
+    assert_eq!(
+        hand::resolve(&game.hand, &game.state.deck)[0].suit(),
+        Suit::Hearts as u16
+    );
+    assert!(!hand::resolve(&game.hand, &game.state.deck)[0].is_debuffed());
 }
 
 #[test]
@@ -866,11 +903,17 @@ fn temporary_hand_pack_reorder_is_allowed_and_skip_preserves_destruction() {
             Consumable::Tarot(Tarot::Hermit),
         ],
     );
-    let before = game.hand.cards().iter().map(Card::id).collect::<Vec<_>>();
+    let before = hand::resolve(&game.hand, &game.state.deck)
+        .iter()
+        .map(Card::id)
+        .collect::<Vec<_>>();
     game.apply_action(GameAction::ReorderHand((0..8).rev().collect()))
         .unwrap();
     assert_eq!(
-        game.hand.cards().iter().map(Card::id).collect::<Vec<_>>(),
+        hand::resolve(&game.hand, &game.state.deck)
+            .iter()
+            .map(Card::id)
+            .collect::<Vec<_>>(),
         before.into_iter().rev().collect::<Vec<_>>()
     );
     game.apply_action(GameAction::UsePackConsumable {
@@ -878,10 +921,10 @@ fn temporary_hand_pack_reorder_is_allowed_and_skip_preserves_destruction() {
         target: ConsumableTarget::hand(vec![0, 1]),
     })
     .unwrap();
-    assert_eq!(game.hand.cards().len(), 6);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 6);
     game.apply_action(GameAction::SkipPack).unwrap();
     assert_eq!(game.state.deck.cards().len(), 50);
-    assert!(game.hand.cards().is_empty());
+    assert!(hand::resolve(&game.hand, &game.state.deck).is_empty());
     reject_unchanged(&mut game, GameAction::ReorderHand(vec![]));
 }
 
@@ -899,17 +942,17 @@ fn queued_tag_packs_return_cards_between_openings_and_resume_the_next_blind() {
         BoosterPackKind::Arcana
     );
     assert_eq!(game.state.tag_pack_openings.len(), 1);
-    assert_eq!(game.hand.cards().len(), 8);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 8);
     assert_eq!(game.state.deck.cards().len(), 44);
     game.apply_action(GameAction::SkipPack).unwrap();
     assert!(game.state.tag_pack_openings.is_empty());
     assert_eq!(game.decision_point(), DecisionPoint::PackSelection);
-    assert_eq!(game.hand.cards().len(), 8);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck).len(), 8);
     assert_eq!(game.state.deck.cards().len(), 44);
     game.apply_action(GameAction::SkipPack).unwrap();
     assert_eq!(game.decision_point(), DecisionPoint::BlindSelection);
     assert_eq!(game.available_blind(), BlindKind::Big);
-    assert!(game.hand.cards().is_empty());
+    assert!(hand::resolve(&game.hand, &game.state.deck).is_empty());
     assert_eq!(game.state.deck.cards().len(), 52);
 }
 
@@ -982,14 +1025,14 @@ fn pack_generated_cards_update_hologram_through_the_existing_deck_event() {
     game.apply_action(GameAction::SelectBlind(BlindKind::Small))
         .unwrap();
     game.state.blind.score_requirement = u64::MAX;
-    game.hand = Hand::new();
-    game.hand.add_card(Card::new(
+    game.hand = Vec::new();
+    game.hand.push(game.state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     game.apply_action(GameAction::PlayCards(vec![0])).unwrap();
     assert_eq!(
         game.state.blind.chips_scored, 10,
@@ -1010,7 +1053,10 @@ fn owned_and_pack_consumable_sources_are_distinct_at_the_same_index() {
             Consumable::Tarot(Tarot::Hermit),
         ],
     );
-    let hand = game.hand.cards().iter().map(Card::id).collect::<Vec<_>>();
+    let hand = hand::resolve(&game.hand, &game.state.deck)
+        .iter()
+        .map(Card::id)
+        .collect::<Vec<_>>();
     game.apply_action(GameAction::UseConsumable {
         index: 0,
         target: ConsumableTarget::default(),
@@ -1019,7 +1065,10 @@ fn owned_and_pack_consumable_sources_are_distinct_at_the_same_index() {
     assert!(game.state.consumables.is_empty());
     assert_eq!(game.pending_pack().unwrap().opening.choices(), 2);
     assert_eq!(
-        game.hand.cards().iter().map(Card::id).collect::<Vec<_>>(),
+        hand::resolve(&game.hand, &game.state.deck)
+            .iter()
+            .map(Card::id)
+            .collect::<Vec<_>>(),
         hand
     );
     game.apply_action(GameAction::UsePackConsumable {
@@ -1027,7 +1076,7 @@ fn owned_and_pack_consumable_sources_are_distinct_at_the_same_index() {
         target: ConsumableTarget::hand(vec![0, 1]),
     })
     .unwrap();
-    assert_eq!(game.hand.cards()[0].id(), hand[1]);
+    assert_eq!(hand::resolve(&game.hand, &game.state.deck)[0].id(), hand[1]);
     assert_eq!(game.pending_pack().unwrap().opening.choices(), 1);
 }
 

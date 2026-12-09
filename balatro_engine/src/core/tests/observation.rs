@@ -197,8 +197,18 @@ fn playing_observation_exposes_public_score_history_and_zero_valued_properties()
 fn face_down_cards_are_present_with_only_back_and_forced_selection_visible() {
     let mut game = boss_game(BossBlinds::CeruleanBell);
     let index = game.state.blind.forced_card_index.unwrap();
-    game.hand.card_mut(index).unwrap().set_face_down(true);
-    game.hand.card_mut(index).unwrap().set_debuffed(true);
+    game.state
+        .deck
+        .update_card(&mut game.hand[index], |card| {
+            card.set_face_down(true);
+        })
+        .unwrap();
+    game.state
+        .deck
+        .update_card(&mut game.hand[index], |card| {
+            card.set_debuffed(true);
+        })
+        .unwrap();
     let observation = game.observe().unwrap();
     assert!(observation.hand.present[index]);
     assert_eq!(observation.hand.cat[index], [0; 5]);
@@ -218,19 +228,33 @@ fn face_down_cards_are_present_with_only_back_and_forced_selection_visible() {
 #[test]
 fn hidden_card_mutations_are_frozen_in_inspection_until_revelation() {
     let mut game = playing(504);
-    game.hand.card_mut(0).unwrap().set_face_down(true);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_face_down(true);
+        })
+        .unwrap();
     let before = game.observe().unwrap();
-    let card = game.hand.card_mut(0).unwrap();
-    card.set_rank(Rank::Ace);
-    card.set_suit(Suit::Hearts);
-    card.set_enhancement(Enhancement::Glass);
-    card.set_edition(Edition::Polychrome);
-    card.set_seal(Seal::Gold);
-    card.scoring_values_mut().chips += 999.0;
-    card.mark_played(1);
-    card.set_debuffed(true);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_rank(Rank::Ace);
+            card.set_suit(Suit::Hearts);
+            card.set_enhancement(Enhancement::Glass);
+            card.set_edition(Edition::Polychrome);
+            card.set_seal(Seal::Gold);
+            card.scoring_values_mut().chips += 999.0;
+            card.mark_played(1);
+            card.set_debuffed(true);
+        })
+        .unwrap();
     assert_eq!(game.observe().unwrap(), before);
-    game.hand.card_mut(0).unwrap().set_face_down(false);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_face_down(false);
+        })
+        .unwrap();
     let revealed = game.observe().unwrap();
     assert_eq!(revealed.hand.cat[0], [14, 0, 7, 3, 1]);
     assert_ne!(revealed.deck_catalogue, before.deck_catalogue);
@@ -242,16 +266,30 @@ fn anonymous_hidden_destruction_cannot_identify_the_card_through_histograms() {
     let mut right = playing(505);
     // Exchange a concealed hand occurrence with an undealt occurrence while
     // preserving the same public full-deck composition and all visible slots.
-    let original = right.hand.take_cards();
-    let mut cards = original;
-    let drawn = right.state.deck.remove_card_at(0).unwrap();
-    right.state.deck.add_card_to_deck(cards.remove(0));
-    cards.insert(0, drawn);
-    for card in cards {
-        right.hand.add_card(card);
-    }
+    let slot = right.state.deck.draw_order()[0];
+    let mut draw_entry = HandCard {
+        information: right.state.deck.card(slot).unwrap().id(),
+        slot,
+    };
+    let drawn = right.state.deck.card(slot).unwrap().clone();
+    let original = right.state.deck.card(right.hand[0].slot).unwrap().clone();
+    right
+        .state
+        .deck
+        .update_card(&mut right.hand[0], |card| *card = drawn)
+        .unwrap();
+    right
+        .state
+        .deck
+        .update_card(&mut draw_entry, |card| *card = original)
+        .unwrap();
     for game in [&mut left, &mut right] {
-        game.hand.card_mut(0).unwrap().set_face_down(true);
+        game.state
+            .deck
+            .update_card(&mut game.hand[0], |card| {
+                card.set_face_down(true);
+            })
+            .unwrap();
         game.state
             .add_consumable(Consumable::Tarot(Tarot::HangedMan))
             .unwrap();
@@ -284,8 +322,30 @@ fn deck_inspection_is_independent_of_draw_order_rng_and_private_history() {
     game.state.deck.shuffle(&mut game.state.rng);
     game.state.rng.next_u64();
     game.state.random_boss_blind();
-    game.state.deck.card_mut(0).unwrap().mark_played(1);
-    game.state.deck.card_mut(0).unwrap().set_debuffed(true);
+    game.state
+        .deck
+        .update_card(
+            &mut HandCard {
+                information: 0,
+                slot: game.state.deck.draw_order()[0],
+            },
+            |card| {
+                card.mark_played(1);
+            },
+        )
+        .unwrap();
+    game.state
+        .deck
+        .update_card(
+            &mut HandCard {
+                information: 0,
+                slot: game.state.deck.draw_order()[0],
+            },
+            |card| {
+                card.set_debuffed(true);
+            },
+        )
+        .unwrap();
     assert_eq!(game.observe().unwrap(), before);
 }
 
@@ -682,15 +742,17 @@ fn joker_values_parent_indices_follow_inventory_shop_and_pack_order() {
 #[test]
 fn empty_and_expanded_collections_have_exact_lengths_without_narrowing() {
     let mut empty = Game::new(518);
-    empty.state.deck.remove_cards(52);
+    for entry in empty.state.deck.draw_cards(52) {
+        empty.state.deck.remove_card_from_deck(entry);
+    }
     let observation = empty.observe().unwrap();
     all_shapes(&observation);
     assert_eq!(observation.deck_catalogue.len(), 0);
     assert_eq!(observation.run.counts[7], 0);
     let mut game = playing(518);
-    let card = game.hand.cards()[0].clone();
+    let card = hand::resolve(&game.hand, &game.state.deck)[0].clone();
     for _ in 0..300 {
-        game.hand.add_card(card.clone());
+        game.hand.push(game.state.deck.register_card(card.clone()));
     }
     for _ in 0..300 {
         let mut joker = Joker::create_joker(JokerKind::Juggler);
@@ -729,11 +791,26 @@ fn zero_and_large_scores_use_safe_transforms_and_out_of_range_counts_fail() {
 #[test]
 fn non_finite_known_card_values_fail_but_concealed_changes_are_not_inspected() {
     let mut game = playing(520);
-    game.hand.card_mut(0).unwrap().set_face_down(true);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_face_down(true);
+        })
+        .unwrap();
     let before = game.observe().unwrap();
-    game.hand.card_mut(0).unwrap().scoring_values_mut().x_mult = f32::NAN;
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.scoring_values_mut().x_mult = f64::NAN;
+        })
+        .unwrap();
     assert_eq!(game.observe().unwrap(), before);
-    game.hand.card_mut(0).unwrap().set_face_down(false);
+    game.state
+        .deck
+        .update_card(&mut game.hand[0], |card| {
+            card.set_face_down(false);
+        })
+        .unwrap();
     let rng = game.state.rng.get_word_pos();
     assert_eq!(game.observe(), Err(ObservationError::NonFinite));
     assert_eq!(game.state.rng.get_word_pos(), rng);

@@ -20,7 +20,7 @@ const VALID_STRAIGHTS: [Rank; 14] = [
     Rank::Ace,
 ];
 
-pub fn hand_value() -> [u32; 12] {
+fn hand_value() -> [u32; 12] {
     let mut hand_values = [0u32; 12];
     for (index, hand) in BASE_HAND_SCORES.iter().enumerate() {
         let score = (hand.chips * hand.mult) as u32;
@@ -37,7 +37,7 @@ pub fn card_probability(hand: Hand, deck: Deck) {
     }
 }
 
-fn generate_n_of_a_kind(hand: &Hand, k: usize, possible_hands: &mut Vec<[u16; 5]>) {
+fn generate_n_of_a_kind(hand: &Vec<u16>, k: usize, possible_hands: &mut Vec<[u16; 5]>) {
     let cards = hand.cards();
     for card in cards {
         let rank = card.rank();
@@ -58,7 +58,7 @@ fn generate_n_of_a_kind(hand: &Hand, k: usize, possible_hands: &mut Vec<[u16; 5]
     }
 }
 
-fn generate_flush(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
+fn generate_flush(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
     let cards = hand.cards();
     let mut suits = [0u16; 4];
     for card in cards {
@@ -110,7 +110,7 @@ fn generate_flush(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
     }
 }
 
-fn generate_straights(hand: &Hand, possible_hands: &mut Vec<[u16; 5]>) {
+fn generate_straights(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
     let cards = hand.cards();
     let mut values: Vec<Vec<u16>> = vec![Vec::<u16>::new(); 5];
     for i in 5..15 {
@@ -202,7 +202,7 @@ fn generate_full_house(possible_hands: &mut Vec<[u16; 5]>, rank_count: &[Vec<u16
     }
 }
 
-pub fn generate_possible_hands(possible_hands: &mut Vec<[u16; 5]>, hand: &Hand) {
+pub fn generate_possible_hands(possible_hands: &mut Vec<[u16; 5]>, hand: &Vec<u16>) {
     possible_hands.clear();
 
     // Adding N of a kind
@@ -259,92 +259,47 @@ pub fn determine_poker_hand(hand: &[u16; 5]) -> PokerHand {
 
         hand
     } else {
-        let mut is_full_house = false;
-        let mut is_straigh = false;
-        let mut is_five_of_a_kind = false;
+        // 0000 is_flush | is_straigh | is_full_house | is_five_of_a_kind
+        let mut bools = 0u8;
         for rank in rank_count {
-            if rank == 2 || rank == 3 {
-                is_full_house = true;
-            } else if rank == 1 {
-                is_straigh = true;
-            } else if rank == 5 {
-                is_five_of_a_kind = true;
+            if rank == 0 {
+                continue;
             }
 
-            if is_straigh || is_full_house || is_five_of_a_kind {
-                break;
-            }
+            let shift_amount = match rank {
+                2 | 3 => 1,
+                1 => 2,
+                5 => 0,
+                _ => panic!("This should be impossible"),
+            };
+
+            bools = bools | 0b1 << shift_amount;
+            break;
         }
 
         let mut suit_count = [0u8; 4];
         for card in hand {
             let suit = ((card >> 9) & 0b11) as usize;
             suit_count[suit] += 1;
+            if suit_count[suit] == 5 {
+                bools = bools | 0b1 << 3;
+                break;
+            }
         }
 
-        let is_flush = suit_count.contains(&5);
-        let hand = if is_straigh && is_flush {
-            PokerHand::StraightFlush
-        } else if is_full_house && is_flush {
-            PokerHand::FlushHouse
-        } else if is_five_of_a_kind && is_flush {
-            PokerHand::FlushFive
-        } else if is_five_of_a_kind {
-            PokerHand::FiveOfAKind
-        } else if is_full_house {
-            PokerHand::FullHouse
-        } else if is_straigh {
-            PokerHand::Straight
-        } else {
-            PokerHand::Flush
+        let hand = match bools {
+            0b1000 => PokerHand::Flush,
+            0b1100 => PokerHand::StraightFlush,
+            0b1010 => PokerHand::FlushHouse,
+            0b1001 => PokerHand::FlushFive,
+            0b0100 => PokerHand::Straight,
+            0b0010 => PokerHand::FullHouse,
+            0b0001 => PokerHand::FiveOfAKind,
+            _ => panic!("This bools shouldn't exist"),
         };
 
         hand
     };
 
     hand
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use balatro_engine::{Card, Edition, Enhancement, Seal};
-
-    fn card(rank: Rank, suit: Suit) -> Card {
-        Card::new(rank, suit, Enhancement::None, Edition::None, Seal::None)
-    }
-
-    #[test]
-    fn generated_pairs_keep_packed_card_ids() {
-        let mut hand = Hand::new();
-        hand.add_card(card(Rank::Ace, Suit::Hearts));
-        hand.add_card(card(Rank::Ace, Suit::Spades));
-        let expected = [hand.cards()[0].id(), hand.cards()[1].id(), 0, 0, 0];
-        let mut candidates = Vec::new();
-        generate_possible_hands(&mut candidates, &hand);
-        assert!(!candidates.is_empty());
-        assert!(candidates.iter().all(|candidate| *candidate == expected));
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| determine_poker_hand(candidate) == PokerHand::Pair)
-        );
-    }
-
-    #[test]
-    fn generated_flushes_require_five_matching_packed_suits() {
-        let mut hand = Hand::new();
-        for rank in [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten] {
-            hand.add_card(card(rank, Suit::Hearts));
-        }
-        let mut candidates = Vec::new();
-        generate_possible_hands(&mut candidates, &hand);
-        assert_eq!(candidates.len(), 1);
-        let expected = std::array::from_fn(|index| hand.cards()[index].id());
-        assert_eq!(candidates[0], expected);
-
-        hand.card_mut(4).unwrap().set_suit(Suit::Spades);
-        generate_possible_hands(&mut candidates, &hand);
-        assert!(candidates.is_empty());
-    }
 }

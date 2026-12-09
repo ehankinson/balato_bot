@@ -2,10 +2,9 @@ pub(crate) use crate::calculation::execute_hand::ScoreResult;
 use crate::calculation::execute_hand::execute_hand as execute_hand_impl;
 use crate::calculation::poker::determine_poker_hand;
 pub(crate) use crate::core::boss_blind::BlindPlayError;
-use crate::core::card::Card;
 use crate::core::enums::{BossBlinds, Enhancement, PokerHand, Stakes, Suit};
 use crate::core::game::GameState;
-use crate::core::hand::Hand;
+use crate::core::hand::{self, HandCard};
 use crate::core::joker_types::JokerModifiers;
 
 /// A card reference used while scoring. The ID contains the card properties;
@@ -27,9 +26,10 @@ pub(crate) struct ScoringData {
 
 impl ScoringData {
     pub(crate) fn from_played_hand(
-        hand: &Hand,
+        hand: &[HandCard],
         selected_indices: &[usize],
         modifiers: JokerModifiers,
+        deck: &crate::core::deck::Deck,
     ) -> Option<(PokerHand, ScoringData)> {
         if selected_indices
             .iter()
@@ -40,7 +40,7 @@ impl ScoringData {
         }
         let selected_cards = selected_indices
             .iter()
-            .map(|&index| hand.card(index))
+            .map(|&index| hand.get(index))
             .collect::<Option<Vec<_>>>()?;
         let ids = selected_cards
             .iter()
@@ -49,7 +49,9 @@ impl ScoringData {
         let detection_ids = selected_cards
             .iter()
             .map(|card| {
-                if card.is_debuffed() && card.enhancement() == (Enhancement::Wild as u16) {
+                if deck.card(card.slot).expect("live hand slot").is_debuffed()
+                    && card.enhancement() == (Enhancement::Wild as u16)
+                {
                     card.id() & !(0x0f << 5)
                 } else {
                     card.id()
@@ -87,18 +89,19 @@ impl ScoringData {
 }
 
 pub(crate) fn score_played_hand(
-    hand: &Hand,
+    hand: &[HandCard],
     selected_indices: &[usize],
     modifiers: JokerModifiers,
+    deck: &crate::core::deck::Deck,
 ) -> Option<(PokerHand, ScoringData)> {
-    ScoringData::from_played_hand(hand, selected_indices, modifiers)
+    ScoringData::from_played_hand(hand, selected_indices, modifiers, deck)
 }
 
 pub(crate) fn execute_hand(
     state: &mut GameState,
-    hand: &mut Hand,
+    hand: &mut Vec<HandCard>,
     selected_indices: &[usize],
-    played_cards_out: &mut Vec<Card>,
+    played_cards_out: &mut Vec<HandCard>,
 ) -> Option<ScoreResult> {
     state.blind.validate_play(selected_indices).ok()?;
     if selected_indices.is_empty()
@@ -106,16 +109,17 @@ pub(crate) fn execute_hand(
             .iter()
             .enumerate()
             .any(|(position, &index)| {
-                hand.card(index).is_none() || selected_indices[..position].contains(&index)
+                hand.get(index).is_none() || selected_indices[..position].contains(&index)
             })
     {
         return None;
     }
     let modifiers = state.jokers.modifiers();
-    for card in hand.cards_mut() {
+    hand::update_all(hand, &mut state.deck, |card| {
         card.set_debuffed(state.blind.card_is_debuffed(card, modifiers));
-    }
-    let (hand_type, mut scoring_data) = score_played_hand(hand, selected_indices, modifiers)?;
+    });
+    let (hand_type, mut scoring_data) =
+        score_played_hand(hand, selected_indices, modifiers, &state.deck)?;
 
     state.counters.poker_hands_played[hand_type as usize - 1] += 1;
     let hand_debuffed = state
@@ -135,7 +139,7 @@ pub(crate) fn execute_hand(
     }
 
     let old_forced = state.blind.forced_card_index;
-    let mut played_cards = hand.select_cards(selected_indices.to_vec());
+    let mut played_cards = hand::select(hand, selected_indices.to_vec());
     state.blind.forced_card_index = old_forced
         .filter(|index| !selected_indices.contains(index))
         .map(|index| {
@@ -145,19 +149,25 @@ pub(crate) fn execute_hand(
                     .filter(|&&selected| selected < index)
                     .count()
         });
-    for (index, card) in played_cards.iter_mut().enumerate() {
-        if card.is_debuffed()
-            && scoring_data
-                .scoring_played_cards
-                .iter()
-                .any(|scoring| scoring.index == selected_indices[index])
-        {
-            boss_triggered = true;
-        }
-        card.set_face_down(false);
-        card.mark_played(state.counters.ante);
+    for (index, entry) in played_cards.iter_mut().enumerate() {
+        state
+            .deck
+            .update_card(entry, |card| {
+                if card.is_debuffed()
+                    && scoring_data
+                        .scoring_played_cards
+                        .iter()
+                        .any(|scoring| scoring.index == selected_indices[index])
+                {
+                    boss_triggered = true;
+                }
+                card.set_face_down(false);
+                card.mark_played(state.counters.ante);
+            })
+            .expect("live played slot");
     }
-    scoring_data.scoring_held_cards = scoring_cards(&card_ids(hand.cards()));
+    scoring_data.scoring_held_cards =
+        scoring_cards(&hand.iter().map(HandCard::id).collect::<Vec<_>>());
     let result = if hand_debuffed {
         scoring_data
             .non_scoring_played_cards
@@ -199,8 +209,8 @@ fn scoring_cards(ids: &[u16]) -> Vec<ScoringCard> {
         .collect()
 }
 
-pub(crate) fn card_ids(cards: &[Card]) -> Vec<u16> {
-    cards.iter().map(Card::id).collect()
+pub(crate) fn card_ids(cards: &[crate::Card]) -> Vec<u16> {
+    cards.iter().map(crate::Card::id).collect()
 }
 
 /// The kind of blind currently being played.

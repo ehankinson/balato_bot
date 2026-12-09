@@ -7,9 +7,9 @@ use crate::core::enums::{Edition, Enhancement, Rank, Seal, Suit};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScoringValues {
     pub trigger: u8,
-    pub chips: f32,
-    pub add_mult: f32,
-    pub x_mult: f32,
+    pub chips: f64,
+    pub add_mult: f64,
+    pub x_mult: f64,
 }
 
 impl Default for ScoringValues {
@@ -26,7 +26,7 @@ impl Default for ScoringValues {
 impl ScoringValues {
     fn from_rank(rank: u16) -> ScoringValues {
         ScoringValues {
-            chips: Rank::base_chips(rank) as f32,
+            chips: Rank::base_chips(rank) as f64,
             ..Self::default()
         }
     }
@@ -92,6 +92,7 @@ pub struct Card {
     /// Rank, enhancement, edition and seal effects, plus permanent bonuses.
     pub scoring_values: ScoringValues,
     pub card_information: u16,
+    pub card_value: f64,
     pub concealed_properties: Option<CardProperties>,
 }
 
@@ -120,6 +121,8 @@ impl Card {
         scoring_values.add_edition(edition as u16);
         scoring_values.add_seal(seal as u16);
 
+        let card_value = Card::calculate_card_value(&scoring_values);
+
         Card {
             debuffed: false,
             face_down: false,
@@ -127,6 +130,19 @@ impl Card {
             scoring_values,
             card_information: id,
             concealed_properties: None,
+            card_value,
+        }
+    }
+
+    pub fn default() -> Card {
+        Card {
+            debuffed: false,
+            face_down: false,
+            last_played_ante: None,
+            scoring_values: ScoringValues::default(),
+            card_information: 0,
+            concealed_properties: None,
+            card_value: 0.0,
         }
     }
 
@@ -143,6 +159,11 @@ impl Card {
             | ((enhancement as u16) << 5)
             | ((seal) as u16) << 2)
             | (edition as u16)
+    }
+
+    fn calculate_card_value(scoring_values: &ScoringValues) -> f64 {
+        let default_score = scoring_values.chips * scoring_values.add_mult * scoring_values.x_mult;
+        default_score as f64
     }
 
     pub fn rank(&self) -> u16 {
@@ -228,11 +249,11 @@ impl Card {
 
     pub fn set_rank(&mut self, rank: Rank) {
         if self.enhancement() != Enhancement::STONE {
-            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f32;
+            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f64;
         }
         self.card_information = (rank as u16) << 11 | (self.card_information << 5) >> 5;
         if self.enhancement() != Enhancement::STONE {
-            self.scoring_values.chips += Rank::base_chips(self.rank()) as f32;
+            self.scoring_values.chips += Rank::base_chips(self.rank()) as f64;
         }
     }
 
@@ -245,11 +266,11 @@ impl Card {
     pub fn set_enhancement(&mut self, enhancement: Enhancement) {
         let e_u16 = enhancement as u16;
         if self.enhancement() == Enhancement::STONE {
-            self.scoring_values.chips += Rank::base_chips(self.rank()) as f32;
+            self.scoring_values.chips += Rank::base_chips(self.rank()) as f64;
         }
         self.scoring_values.remove_enhancement(self.enhancement());
         if enhancement == Enhancement::Stone {
-            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f32;
+            self.scoring_values.chips -= Rank::base_chips(self.rank()) as f64;
         }
         self.card_information = ((self.card_information >> 9) << 9)
             | (e_u16) << 5

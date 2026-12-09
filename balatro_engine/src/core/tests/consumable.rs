@@ -8,19 +8,19 @@ use crate::core::consumable::{
 use crate::core::enums::{
     Consumable, Edition, Enhancement, Planet, PokerHand, Rank, Seal, Spectral, Suit, Tarot,
 };
-use crate::core::hand::Hand;
+use crate::core::hand::HandCard;
 use crate::core::joker::Joker;
 use crate::core::joker_types::{JokerEdition, JokerKind, JokerRarity};
 
-fn hand_with_card(rank: Rank) -> Hand {
-    let mut hand = Hand::new();
-    hand.add_card(Card::new(
+fn hand_with_card(state: &mut GameState, rank: Rank) -> Vec<HandCard> {
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(Card::new(
         rank,
         Suit::Spades,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     hand
 }
 
@@ -30,14 +30,14 @@ fn tarot_card_mutates_target_and_leaves_inventory_after_use() {
     state
         .add_consumable(Consumable::Tarot(Tarot::Magician))
         .unwrap();
-    let mut hand = hand_with_card(Rank::Seven);
+    let mut hand = hand_with_card(&mut state, Rank::Seven);
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0]))
         .unwrap();
 
     assert_eq!(
-        hand.card(0).unwrap().enhancement(),
+        state.deck.card(hand[0].slot).unwrap().enhancement(),
         Enhancement::Lucky as u16
     );
     assert!(state.consumables.is_empty());
@@ -54,13 +54,13 @@ fn invalid_target_does_not_consume_or_mutate_card() {
     state
         .add_consumable(Consumable::Tarot(Tarot::Lovers))
         .unwrap();
-    let mut hand = hand_with_card(Rank::Seven);
-    let original_id = hand.card(0).unwrap().id();
+    let mut hand = hand_with_card(&mut state, Rank::Seven);
+    let original_id = state.deck.card(hand[0].slot).unwrap().id();
 
     let result = state.use_consumable(0, &mut hand, ConsumableTarget::hand(vec![1]));
 
     assert_eq!(result, Err(ConsumableUseError::InvalidTarget));
-    assert_eq!(hand.card(0).unwrap().id(), original_id);
+    assert_eq!(state.deck.card(hand[0].slot).unwrap().id(), original_id);
     assert_eq!(state.consumables.len(), 1);
 }
 
@@ -70,7 +70,7 @@ fn planet_cards_update_the_hand_score_table() {
     state
         .add_consumable(Consumable::Planet(Planet::Saturn))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::default())
@@ -89,7 +89,7 @@ fn black_hole_upgrades_every_poker_hand() {
             crate::core::enums::Spectral::BlackHole,
         ))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::default())
@@ -105,7 +105,7 @@ fn tarot_creation_and_fool_use_the_previous_tarot() {
     state
         .add_consumable(Consumable::Tarot(Tarot::HighPriestess))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::default())
@@ -149,28 +149,28 @@ fn death_copies_all_card_properties_into_the_left_target() {
     state
         .add_consumable(Consumable::Tarot(Tarot::Death))
         .unwrap();
-    let mut hand = Hand::new();
-    hand.add_card(Card::new(
+    let mut hand = Vec::new();
+    hand.push(state.deck.register_card(Card::new(
         Rank::Two,
         Suit::Hearts,
         Enhancement::Lucky,
         Edition::Foil,
         Seal::Blue,
-    ));
-    hand.add_card(Card::new(
+    )));
+    hand.push(state.deck.register_card(Card::new(
         Rank::Ace,
         Suit::Clubs,
         Enhancement::Steel,
         Edition::Polychrome,
         Seal::Gold,
-    ));
+    )));
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0, 1]))
         .unwrap();
 
-    let left = hand.card(0).unwrap();
-    let right = hand.card(1).unwrap();
+    let left = state.deck.card(hand[0].slot).unwrap();
+    let right = state.deck.card(hand[1].slot).unwrap();
     assert_eq!(left.rank(), right.rank());
     assert_eq!(left.suit(), right.suit());
     assert_eq!(left.enhancement(), right.enhancement());
@@ -184,11 +184,14 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::DejaVu))
         .unwrap();
-    let mut hand = hand_with_card(Rank::Seven);
+    let mut hand = hand_with_card(&mut state, Rank::Seven);
     state
         .use_consumable(0, &mut hand, ConsumableTarget::hand(vec![0]))
         .unwrap();
-    assert_eq!(hand.card(0).unwrap().seal(), Seal::Red as u16);
+    assert_eq!(
+        state.deck.card(hand[0].slot).unwrap().seal(),
+        Seal::Red as u16
+    );
 
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Aura))
@@ -202,7 +205,7 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
             Edition::Holographic as u16,
             Edition::Polychrome as u16
         ]
-        .contains(&(hand.card(0).unwrap().edition()))
+        .contains(&(state.deck.card(hand[0].slot).unwrap().edition()))
     );
 
     state
@@ -228,7 +231,7 @@ fn spectral_card_mutations_apply_seals_editions_and_hand_size_changes() {
             Rank::King as u16,
             Rank::Ace as u16
         ]
-        .contains(&(hand.card(0).unwrap().rank()))
+        .contains(&(state.deck.card(hand[0].slot).unwrap().rank()))
     );
 }
 
@@ -240,7 +243,7 @@ fn spectral_joker_effects_preserve_the_selected_joker_rules() {
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Hex))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
 
     state
         .use_consumable(0, &mut hand, ConsumableTarget::default())
@@ -274,7 +277,7 @@ fn spectral_generation_requires_the_hand_or_joker_target_to_exist() {
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Familiar))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
 
     let result = state.use_consumable(0, &mut hand, ConsumableTarget::default());
 
@@ -290,7 +293,7 @@ fn rare_and_legendary_creation_use_the_existing_joker_factory() {
     state
         .add_consumable(Consumable::Spectral(crate::core::enums::Spectral::Wraith))
         .unwrap();
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     state
         .use_consumable(0, &mut hand, ConsumableTarget::default())
         .unwrap();
@@ -343,14 +346,14 @@ fn every_tarot_branch_accepts_a_valid_use() {
 
     for (offset, card) in cards.into_iter().enumerate() {
         let mut state = GameState::new(100 + offset as u64);
-        let mut hand = hand_with_card(Rank::Seven);
-        hand.add_card(Card::new(
+        let mut hand = hand_with_card(&mut state, Rank::Seven);
+        hand.push(state.deck.register_card(Card::new(
             Rank::Eight,
             Suit::Hearts,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
         state.last_consumable = Some(OwnedConsumable::new(Consumable::Tarot(Tarot::Magician), 3));
         if matches!(
             card,
@@ -409,7 +412,7 @@ fn every_spectral_branch_accepts_a_valid_use() {
 
     for (offset, card) in cards.into_iter().enumerate() {
         let mut state = GameState::new(200 + offset as u64);
-        let mut hand = hand_with_card(Rank::Seven);
+        let mut hand = hand_with_card(&mut state, Rank::Seven);
         for rank in [
             Rank::Eight,
             Rank::Nine,
@@ -418,13 +421,13 @@ fn every_spectral_branch_accepts_a_valid_use() {
             Rank::Queen,
             Rank::King,
         ] {
-            hand.add_card(Card::new(
+            hand.push(state.deck.register_card(Card::new(
                 rank,
                 Suit::Hearts,
                 Enhancement::None,
                 Edition::None,
                 Seal::None,
-            ));
+            )));
         }
         if matches!(
             card,

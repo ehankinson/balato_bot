@@ -36,7 +36,13 @@ fn hand_effect(
     let mut jokers = Jokers::new();
     jokers.add(Joker::create_joker(kind));
     let mut state = GameState::new(101);
-    jokers.trigger(
+    let entries = played_cards
+        .iter()
+        .chain(held_cards)
+        .cloned()
+        .map(|card| state.deck.register_card(card))
+        .collect::<Vec<_>>();
+    let effect = jokers.trigger(
         TriggerEvent::AfterHand {
             played_cards,
             scoring_card_indices: &(0..played_cards.len()).collect::<Vec<_>>(),
@@ -47,7 +53,11 @@ fn hand_effect(
             joker_count: 1,
         },
         &mut state,
-    )
+    );
+    for entry in entries {
+        state.deck.remove_card_from_deck(entry);
+    }
+    effect
 }
 
 fn hand_effect_with_state(
@@ -60,7 +70,13 @@ fn hand_effect_with_state(
 ) -> JokerEffect {
     let mut jokers = Jokers::new();
     jokers.add(Joker::create_joker(kind));
-    jokers.trigger(
+    let entries = played_cards
+        .iter()
+        .chain(held_cards)
+        .cloned()
+        .map(|card| state.deck.register_card(card))
+        .collect::<Vec<_>>();
+    let effect = jokers.trigger(
         TriggerEvent::AfterHand {
             played_cards,
             scoring_card_indices: &(0..played_cards.len()).collect::<Vec<_>>(),
@@ -71,7 +87,11 @@ fn hand_effect_with_state(
             joker_count,
         },
         state,
-    )
+    );
+    for entry in entries {
+        state.deck.remove_card_from_deck(entry);
+    }
+    effect
 }
 
 fn cards_for_hand(hand: PokerHand) -> Vec<Card> {
@@ -313,7 +333,9 @@ fn deck_and_lineup_scoring_jokers_use_current_counts() {
         hand_effect_with_state(JokerKind::Erosion, &played, &[], None, &mut state, 1).add_mult,
         0
     );
-    state.deck.remove_cards(2);
+    for entry in state.deck.draw_cards(2) {
+        state.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         hand_effect_with_state(JokerKind::Erosion, &played, &[], None, &mut state, 1).add_mult,
         4 // 50 draw-pile cards plus the synthetic played card = 51 owned.
@@ -674,21 +696,27 @@ fn dynamic_scoring_jokers_use_zero_and_nonzero_state_boundaries() {
     );
 
     let mut no_cards = GameState::new(110);
-    no_cards.deck.remove_cards(52);
+    for entry in no_cards.deck.draw_cards(52) {
+        no_cards.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         hand_effect_with_state(JokerKind::Blue, &played, &[], None, &mut no_cards, 1).chips,
         0
     );
 
     let mut one_card = GameState::new(111);
-    one_card.deck.remove_cards(51);
+    for entry in one_card.deck.draw_cards(51) {
+        one_card.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         hand_effect_with_state(JokerKind::Blue, &played, &[], None, &mut one_card, 1).chips,
         2
     );
 
     let mut eroded = GameState::new(112);
-    eroded.deck.remove_cards(1);
+    for entry in eroded.deck.draw_cards(1) {
+        eroded.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         hand_effect_with_state(JokerKind::Erosion, &played, &[], None, &mut eroded, 1).add_mult,
         0 // 51 draw-pile cards plus one synthetic played card.

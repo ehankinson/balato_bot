@@ -4,9 +4,9 @@ mod core;
 
 pub use crate::core::card::Card;
 pub use crate::core::deck::Deck;
-pub use crate::core::enums::{Decks, PokerHand, Rank, Suit, Enhancement, Seal, Edition};
+pub use crate::core::enums::{Decks, Edition, Enhancement, PokerHand, Rank, Seal, Suit};
 pub use crate::core::game::BASE_HAND_SCORES;
-pub use crate::core::hand::Hand;
+pub use crate::core::hand::HandCard;
 
 #[cfg(feature = "python")]
 mod python_actions;

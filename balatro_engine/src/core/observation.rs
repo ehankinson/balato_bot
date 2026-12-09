@@ -211,8 +211,8 @@ impl Game {
             observation.blind = encode_blind(self)?;
         }
         if let Some(hand) = self.active_hand() {
-            check_length(hand.cards().len())?;
-            for (index, card) in hand.cards().iter().enumerate() {
+            check_length(hand.len())?;
+            for (index, card) in hand.iter().enumerate() {
                 let forced = playing
                     && !self.state.blind.boss_ability_disabled
                     && matches!(
@@ -220,7 +220,13 @@ impl Game {
                         BlindKind::Boss(BossBlinds::CeruleanBell)
                     )
                     && self.state.blind.forced_card_index == Some(index);
-                observation.hand.push(hand_row(card, forced)?)?;
+                observation.hand.push(hand_row(
+                    self.state
+                        .deck
+                        .card(card.slot)
+                        .ok_or(ObservationError::InvalidState("hand slot"))?,
+                    forced,
+                )?)?;
             }
         }
         if shop {
@@ -237,8 +243,8 @@ fn encode_run(game: &Game) -> Result<RunObservation, ObservationError> {
     let state = &game.state;
     let selection = game.decision_point() == DecisionPoint::BlindSelection;
     let draw = state.deck.cards().len();
-    let held = game.hand().cards().len();
-    let discarded = state.deck.discarded_cards().len();
+    let held = game.hand().len();
+    let discarded = state.discarded_cards(game.hand()).len();
     for length in [
         draw,
         held,
@@ -252,7 +258,7 @@ fn encode_run(game: &Game) -> Result<RunObservation, ObservationError> {
         .checked_add(held)
         .and_then(|count| count.checked_add(discarded))
         .ok_or(ObservationError::IntegerOverflow)?;
-    let hand_size = i64::from(state.deck.hand_size())
+    let hand_size = i64::from(state.hand_size)
         + state.jokers.hand_size_modifier()
         + if game.decision_point() == DecisionPoint::PlayingHand {
             i64::from(state.blind.hand_size_modifier)
@@ -497,28 +503,20 @@ fn hand_row(card: &Card, forced: bool) -> Result<Row<5, 3, 3>, ObservationError>
 
 fn encode_deck(game: &Game, observation: &mut Observation) -> Result<(), ObservationError> {
     let mut entries = Vec::new();
-    let uncertain = game.state.deck.composition_uncertain();
+    let uncertain = game.state.composition_uncertain;
     let mut unknown = 0i64;
-    for (inspectable, card) in game
-        .state
-        .deck
-        .cards()
-        .iter()
-        .map(|card| (!uncertain, card))
-        .chain(
-            game.hand()
-                .cards()
-                .iter()
-                .map(|card| (!uncertain || !card.is_face_down(), card)),
-        )
-        .chain(
-            game.state
-                .deck
-                .discarded_cards()
-                .iter()
-                .map(|card| (!uncertain || !card.is_face_down(), card)),
-        )
-    {
+    let draw_slots = game.state.deck.cards();
+    let drawn = draw_slots.into_iter().map(|card| (!uncertain, card));
+    let held = game.hand().iter().map(|entry| {
+        let card = game.state.deck.card(entry.slot).expect("live hand slot");
+        (!uncertain || !card.is_face_down(), card)
+    });
+    let discarded = game.state.discarded_cards(game.hand());
+    for (inspectable, card) in drawn.chain(held).chain(
+        discarded
+            .into_iter()
+            .map(|card| (!uncertain || !card.is_face_down(), card)),
+    ) {
         // An anonymous concealed removal cannot reveal the removed identity via
         // a before/after histogram. Preserve guaranteed public occurrences and
         // represent the rest with an explicitly unknown multiset row.
@@ -637,7 +635,7 @@ fn encode_blind(game: &Game) -> Result<BlindObservation, ObservationError> {
     } else {
         None
     };
-    if forced.is_some_and(|index| index >= game.hand().cards().len()) {
+    if forced.is_some_and(|index| index >= game.hand().len()) {
         return Err(ObservationError::InvalidState("forced hand index"));
     }
     let mut result = BlindObservation {

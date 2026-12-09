@@ -122,7 +122,7 @@ fn observatory_scales_planet_upgrades() {
     assert_eq!(state.planet_mult_multiplier(PokerHand::Flush), 1.0);
 
     state
-        .use_consumable(0, &mut Hand::new(), ConsumableTarget::default())
+        .use_consumable(0, &mut Vec::new(), ConsumableTarget::default())
         .unwrap();
     assert_eq!(state.planet_mult_multiplier(PokerHand::Straight), 1.0);
 }

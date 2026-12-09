@@ -20,13 +20,13 @@ fn new_red_white_game_starts_with_a_complete_deck_and_blind_selector() {
 
     assert_eq!(state.deck.deck_type(), Decks::Red);
     assert_eq!(state.deck.size(), 52);
-    assert_eq!(state.deck.starting_size(), 52);
-    assert_eq!(state.deck.discarded_cards().len(), 0);
+    assert_eq!(state.starting_deck_size, 52);
+    assert_eq!(state.discarded_cards(&[]).len(), 0);
 
     let card_ids = state
         .deck
         .cards()
-        .iter()
+        .into_iter()
         .map(crate::core::card::Card::id)
         .collect::<HashSet<_>>();
     assert_eq!(card_ids.len(), 52);
@@ -53,7 +53,7 @@ fn new_game_waits_at_blind_selection_before_dealing_cards() {
 
     assert_eq!(game.next_step(), DecisionPoint::BlindSelection);
     assert_eq!(game.decision_point(), DecisionPoint::BlindSelection);
-    assert_eq!(game.hand().hand_size(), 0);
+    assert_eq!(game.hand().len(), 0);
     assert_eq!(game.state().deck.size(), 52);
     assert_eq!(game.state().blind_selector.small().kind, BlindKind::Small);
     assert_eq!(game.state().blind_selector.big().kind, BlindKind::Big);
@@ -84,7 +84,7 @@ fn selecting_small_blind_starts_playing_with_a_dealt_hand() {
     assert_eq!(game.state().blind.kind, BlindKind::Small);
     assert_eq!(game.state().blind.hands_remaining, 4);
     assert_eq!(game.state().blind.discards_remaining, 4);
-    assert_eq!(game.hand().hand_size(), 8);
+    assert_eq!(game.hand().len(), 8);
     assert_eq!(game.state().deck.size(), 44);
 }
 
@@ -111,7 +111,7 @@ fn each_generated_blind_can_be_selected_and_deals_a_hand() {
         boss.apply_action(GameAction::SelectBlind(boss_kind)),
         Ok(DecisionPoint::PlayingHand)
     );
-    assert_eq!(boss.hand().hand_size(), 8);
+    assert_eq!(boss.hand().len(), 8);
 }
 
 #[test]
@@ -128,6 +128,10 @@ fn a_blind_cannot_be_selected_after_playing_has_started() {
 #[test]
 fn action_dispatch_covers_skip_play_and_discard_decisions() {
     let mut skipped = Game::new(21);
+    skipped
+        .state
+        .blind_selector
+        .set_small_skip_tag(SkipTag::Double);
     let small = skipped.state().blind_selector.small().kind;
     assert_eq!(
         skipped.apply_action(GameAction::SkipBlind(small)),

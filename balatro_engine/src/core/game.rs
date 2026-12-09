@@ -11,7 +11,7 @@ use crate::core::enums::{
     ALL_RANKS, ALL_SUITS, BossBlinds, Consumable, Decks, Edition, Enhancement, Planet, PokerHand,
     Seal, SkipTag, Spectral, Stakes, Tarot, Vouchers,
 };
-use crate::core::hand::Hand;
+use crate::core::hand::{self, HandCard};
 use crate::core::joker::{
     GeneratedConsumable, Joker, JokerContext, JokerEffect, JokerOperation, Jokers, TriggerEvent,
     UpdateEvent,
@@ -144,6 +144,9 @@ pub struct GameState {
     pub(crate) blind: BlindState,
     pub(crate) blind_selector: BlindSelector,
     pub(crate) deck: Deck,
+    pub(crate) hand_size: i32,
+    pub(crate) starting_deck_size: u16,
+    pub(crate) composition_uncertain: bool,
     pub(crate) jokers: Jokers,
     pub(crate) money: i16,
     pub(crate) interest_cap: i16,
@@ -271,11 +274,14 @@ impl GameState {
 
         let deck = Deck::new(deck_type, &mut rng);
         let consumable_capacity =
-            (DEFAULT_CONSUMABLE_SLOTS as i8 + deck.consumable_slot_modifier()).max(0) as usize;
+            DEFAULT_CONSUMABLE_SLOTS.saturating_sub(usize::from(deck_type == Decks::Nebula));
 
         let mut state = GameState {
             blind: BlindState::new(),
             blind_selector: BlindSelector::empty(),
+            hand_size: if deck_type == Decks::Painted { 10 } else { 8 },
+            starting_deck_size: deck.size(),
+            composition_uncertain: false,
             deck,
             jokers: Jokers::new(),
             money: 4,
@@ -303,7 +309,7 @@ impl GameState {
         state.blind.ante_scaling = if deck_type == Decks::Plasma { 2 } else { 1 };
         state
             .blind
-            .adjust_discards_per_blind(state.deck.discard_modifier());
+            .adjust_discards_per_blind(i8::from(deck_type == Decks::Red));
         if stake as u8 >= Stakes::Blue as u8 {
             state.blind.adjust_discards_per_blind(-1);
         }
@@ -355,8 +361,29 @@ impl GameState {
         state
     }
 
+    pub(crate) fn adjust_hand_size(&mut self, amount: i8) {
+        self.hand_size = self.hand_size.saturating_add(i32::from(amount));
+    }
+
+    pub(crate) fn destroy_card(&mut self, entry: HandCard) -> Option<Card> {
+        self.composition_uncertain |= self.deck.card(entry.slot)?.is_face_down();
+        self.deck.remove_card_from_deck(entry)
+    }
+
+    /// A view of cards already drawn and no longer held; no discard pile is stored.
+    pub(crate) fn discarded_cards(&self, hand: &[HandCard]) -> Vec<&Card> {
+        self.deck
+            .card_slots()
+            .filter(|(slot, _)| {
+                !self.deck.draw_order().contains(slot)
+                    && !hand.iter().any(|entry| entry.slot == *slot)
+            })
+            .map(|(_, card)| card)
+            .collect()
+    }
+
     pub(crate) fn hand_size(&self) -> i64 {
-        i64::from(self.deck.hand_size())
+        i64::from(self.hand_size)
             + i64::from(self.blind.hand_size_modifier)
             + self.jokers.hand_size_modifier()
     }
@@ -536,7 +563,7 @@ impl GameState {
         &self.tag_pack_openings
     }
 
-    pub(crate) fn finish_blind(&mut self, hand: &Hand) -> Option<BlindPayout> {
+    pub(crate) fn finish_blind(&mut self, hand: &[HandCard]) -> Option<BlindPayout> {
         if self.blind.finished || (!self.blind.has_beaten_target() && !self.blind.prevent_death) {
             return None;
         }
@@ -549,7 +576,7 @@ impl GameState {
             self.update_jokers(UpdateEvent::BossBlindCompleted);
         }
         self.update_jokers(UpdateEvent::RoundCompleted {
-            held_cards: hand.cards(),
+            held_cards: &hand::resolve(hand, &self.deck),
         });
         self.money -= self.jokers.finish_round_stickers();
         self.apply_held_round_effects(hand);
@@ -647,9 +674,9 @@ impl GameState {
         values
     }
 
-    fn apply_held_round_effects(&mut self, hand: &Hand) {
+    fn apply_held_round_effects(&mut self, hand: &[HandCard]) {
         let mime_repetitions = self.jokers.mime_count();
-        for card in hand.cards() {
+        for card in hand::resolve(hand, &self.deck) {
             if card.is_debuffed() {
                 continue;
             }
@@ -761,7 +788,7 @@ impl GameState {
     }
 
     pub(crate) fn starting_deck_size(&self) -> u16 {
-        self.deck.starting_size()
+        self.starting_deck_size
     }
 
     pub(crate) fn most_played_hand(&self) -> Option<PokerHand> {
@@ -868,13 +895,17 @@ impl GameState {
     pub(crate) fn materialize_generated_effects(
         &mut self,
         operations: &[JokerOperation],
-        played_cards: &mut [Card],
-        mut held_hand: Option<&mut Hand>,
+        played_cards: &mut [HandCard],
+        mut held_hand: Option<&mut Vec<HandCard>>,
     ) {
         for operation in operations {
             match *operation {
                 JokerOperation::AddPlayedCardChips { index, chips } => {
-                    played_cards[index].scoring_values_mut().chips += chips as f32;
+                    self.deck
+                        .update_card(&mut played_cards[index], |card| {
+                            card.scoring_values_mut().chips += chips as f64;
+                        })
+                        .unwrap();
                 }
                 JokerOperation::CopyPlayedCard { index, count } => {
                     for _ in 0..count {
@@ -882,7 +913,10 @@ impl GameState {
                             held_hand
                                 .as_deref_mut()
                                 .expect("a played-card copy requires the current hand")
-                                .add_card(card.clone());
+                                .push(
+                                    self.deck
+                                        .register_card(self.deck.card(card.slot).unwrap().clone()),
+                                );
                             self.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
                         }
                     }
@@ -988,9 +1022,15 @@ impl GameState {
                     }
                 }
                 JokerOperation::EnhancePlayedCard { index, enhancement } => {
-                    if let Some(card) = played_cards.get_mut(index) {
-                        card.set_enhancement(enhancement);
-                        self.update_jokers(UpdateEvent::CardEnhancementAdded { card });
+                    if let Some(entry) = played_cards.get_mut(index) {
+                        let card = self
+                            .deck
+                            .update_card(entry, |card| {
+                                card.set_enhancement(enhancement);
+                                card.clone()
+                            })
+                            .unwrap();
+                        self.update_jokers(UpdateEvent::CardEnhancementAdded { card: &card });
                     }
                 }
                 JokerOperation::UpgradeHand { hand, levels } => {
@@ -1037,6 +1077,8 @@ impl GameState {
         let GameState {
             blind,
             deck,
+            hand_size,
+            starting_deck_size,
             jokers,
             money,
             counters,
@@ -1054,6 +1096,8 @@ impl GameState {
             joker_capacity,
             consumable_slots,
             modifiers,
+            hand_size,
+            *starting_deck_size,
         );
         jokers.trigger_at(index, event, &mut context, joker_count)
     }
@@ -1073,6 +1117,8 @@ impl GameState {
         let GameState {
             blind,
             deck,
+            hand_size,
+            starting_deck_size,
             jokers,
             money,
             counters,
@@ -1090,6 +1136,8 @@ impl GameState {
             joker_capacity,
             consumable_slots,
             modifiers,
+            hand_size,
+            *starting_deck_size,
         );
         jokers
             .trigger_retrigger_at(index, event, &mut context)
@@ -1099,8 +1147,8 @@ impl GameState {
     pub(crate) fn apply_scoring_joker_effect(
         &mut self,
         effect: &crate::core::joker::JokerEffect,
-        played_cards: &mut [Card],
-        held_hand: &mut Hand,
+        played_cards: &mut [HandCard],
+        held_hand: &mut Vec<HandCard>,
     ) {
         let joker_capacity = self.jokers.capacity();
         let modifiers = self.jokers.modifiers();
@@ -1113,6 +1161,8 @@ impl GameState {
             let GameState {
                 blind,
                 deck,
+                hand_size,
+                starting_deck_size,
                 jokers,
                 money,
                 counters,
@@ -1130,6 +1180,8 @@ impl GameState {
                 joker_capacity,
                 consumable_slots,
                 modifiers,
+                hand_size,
+                *starting_deck_size,
             );
             Jokers::apply_effect_in_context(effect, &mut context, jokers);
         }
@@ -1173,7 +1225,7 @@ impl GameState {
     pub(crate) fn use_consumable(
         &mut self,
         index: usize,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
         target: ConsumableTarget,
     ) -> Result<(), ConsumableUseError> {
         let owned = self
@@ -1198,7 +1250,7 @@ impl GameState {
     pub(crate) fn use_pack_consumable(
         &mut self,
         consumable: Consumable,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
         target: &ConsumableTarget,
     ) -> Result<(), ConsumableUseError> {
         consumable.apply(self, hand, target, ConsumableUseSource::default())?;
@@ -1252,25 +1304,34 @@ impl GameState {
         }
     }
 
-    pub(crate) fn deal_cards(&mut self, hand: &mut Hand) {
-        let retained = hand.cards().len();
+    pub(crate) fn deal_cards(&mut self, hand: &mut Vec<HandCard>) {
+        let retained = hand.len();
         let requested = (self.hand_size().max(0) as usize).saturating_sub(retained);
         let amount = self.blind.draw_amount(requested);
-        self.deck.deal_cards(hand, amount);
+        hand.extend(self.deck.draw_cards(amount));
         let modifiers = self.jokers.modifiers();
-        // Recompute debuffs on retained cards, but only new draws can be flipped.
-        for card in hand.cards_mut().iter_mut().take(retained) {
-            card.set_debuffed(self.blind.card_is_debuffed(card, modifiers));
+        for index in 0..retained {
+            self.deck
+                .update_card(&mut hand[index], |card| {
+                    card.set_debuffed(self.blind.card_is_debuffed(card, modifiers));
+                })
+                .unwrap();
         }
-        let mut draw_triggered = self.blind.serpent_draws && hand.cards().len() > retained;
-        for card in hand.cards_mut().iter_mut().skip(retained) {
-            self.blind
-                .prepare_drawn_card(card, &mut self.rng, modifiers);
-            draw_triggered |= card.is_face_down() || card.is_debuffed();
+        let mut draw_triggered = self.blind.serpent_draws && hand.len() > retained;
+        for index in retained..hand.len() {
+            self.deck
+                .update_card(&mut hand[index], |card| {
+                    self.blind
+                        .prepare_drawn_card(card, &mut self.rng, modifiers);
+                    draw_triggered |= card.is_face_down() || card.is_debuffed();
+                })
+                .unwrap();
+        }
+        if retained == 0 {
+            hand::sort(hand);
         }
         let old_forced = self.blind.forced_card_index;
-        self.blind
-            .choose_forced_card(hand.cards().len(), &mut self.rng);
+        self.blind.choose_forced_card(hand.len(), &mut self.rng);
         draw_triggered |= self.blind.forced_card_index.is_some() && old_forced.is_none();
         if self.blind.crimson_heart_prepped && !self.blind.boss_ability_disabled {
             draw_triggered |= self.jokers.disable_random(&mut self.rng).is_some();
@@ -1283,7 +1344,7 @@ impl GameState {
 
     pub(crate) fn discard_selected_cards(
         &mut self,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
         positions: Vec<usize>,
     ) -> Option<Vec<Card>> {
         if self.blind.discards_remaining == 0 || positions.len() > 5 {
@@ -1294,13 +1355,13 @@ impl GameState {
 
     fn discard_selected_cards_with_action(
         &mut self,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
         positions: Vec<usize>,
         counts_as_discard: bool,
     ) -> Option<Vec<Card>> {
         let old_forced = self.blind.forced_card_index;
         let removed_positions = positions.clone();
-        let discarded = hand.select_cards(positions);
+        let discarded = hand::select(hand, positions);
         if discarded.is_empty() {
             return None;
         }
@@ -1314,7 +1375,8 @@ impl GameState {
                         .filter(|&&position| position < index)
                         .count()
             });
-        for card in &discarded {
+        let discarded_values = hand::resolve(&discarded, &self.deck);
+        for card in &discarded_values {
             if !card.is_debuffed() && card.seal() == Seal::Purple as u16 {
                 self.materialize_generated_effects(
                     &[JokerOperation::GenerateConsumable {
@@ -1326,37 +1388,34 @@ impl GameState {
                 );
             }
         }
-        self.update_jokers(UpdateEvent::CardsDiscarded { cards: &discarded });
+        self.update_jokers(UpdateEvent::CardsDiscarded {
+            cards: &discarded_values,
+        });
         let effect = self.trigger_jokers(TriggerEvent::Discard {
-            cards: &discarded,
+            cards: &discarded_values,
             is_discard_action: counts_as_discard,
         });
         if effect.destroy_discarded_card {
-            self.deck.record_destruction(&discarded[0]);
+            self.destroy_card(discarded[0]);
             self.update_jokers(UpdateEvent::CardDestroyed {
-                card: &discarded[0],
+                card: &discarded_values[0],
             });
-        } else {
-            self.deck.discard_cards(discarded.clone());
         }
         self.update_jokers(UpdateEvent::DiscardActionCompleted);
         if counts_as_discard {
             self.blind.record_discard();
             self.deal_cards(hand);
         }
-        Some(discarded)
+        Some(discarded_values)
     }
 
-    pub(crate) fn apply_hook_discard(&mut self, hand: &mut Hand) -> Vec<Card> {
-        let amount = self
-            .blind
-            .forced_discard_count()
-            .min(hand.hand_size() as usize);
+    pub(crate) fn apply_hook_discard(&mut self, hand: &mut Vec<HandCard>) -> Vec<Card> {
+        let amount = self.blind.forced_discard_count().min(hand.len() as usize);
         if amount == 0 {
             return Vec::new();
         }
 
-        let mut positions = (0..hand.hand_size() as usize).collect::<Vec<_>>();
+        let mut positions = (0..hand.len() as usize).collect::<Vec<_>>();
         positions.shuffle(&mut self.rng);
         positions.truncate(amount);
         positions.sort_unstable();
@@ -1370,7 +1429,7 @@ impl GameState {
 
     pub(crate) fn play_hand(
         &mut self,
-        hand: &mut Hand,
+        hand: &mut Vec<HandCard>,
         mut selected_positions: Vec<usize>,
     ) -> Option<ScoreResult> {
         selected_positions.sort_unstable();
@@ -1394,29 +1453,23 @@ impl GameState {
             })
             .collect::<Vec<_>>();
         self.update_jokers(UpdateEvent::HandCompleted {
-            played_cards: &played_cards,
+            played_cards: &hand::resolve(&played_cards, &self.deck),
             scoring_card_indices: &scoring_card_indices,
             hand_type: Some(score.hand),
             hands_remaining: self.blind.hands_remaining,
         });
         // Glass rolls once per scoring card, after its complete scoring/retrigger sequence.
-        let surviving_cards = played_cards
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, card)| {
-                if scoring_card_indices.contains(&index)
-                    && !card.is_debuffed()
-                    && card.enhancement() == Enhancement::Glass as u16
-                    && self.card_probability_roll(1.0 / 4.0)
-                {
-                    self.update_jokers(UpdateEvent::CardDestroyed { card: &card });
-                    None
-                } else {
-                    Some(card)
-                }
-            })
-            .collect();
-        self.deck.discard_cards(surviving_cards);
+        for (index, entry) in played_cards.into_iter().enumerate() {
+            let card = self.deck.card(entry.slot).unwrap().clone();
+            if scoring_card_indices.contains(&index)
+                && !card.is_debuffed()
+                && card.enhancement() == Enhancement::Glass as u16
+                && self.card_probability_roll(1.0 / 4.0)
+            {
+                self.destroy_card(entry);
+                self.update_jokers(UpdateEvent::CardDestroyed { card: &card });
+            }
+        }
         self.apply_hook_discard(hand);
         self.blind.chips_scored = self
             .blind
@@ -1430,13 +1483,11 @@ impl GameState {
         Some(score)
     }
 
-    pub(crate) fn resolve_blind_end(&mut self, hand: &mut Hand) {
+    pub(crate) fn resolve_blind_end(&mut self, hand: &mut Vec<HandCard>) {
         if self.blind.finished {
             return;
         }
-        if !self.blind.has_beaten_target()
-            && (self.blind.hands_remaining == 0 || hand.cards().is_empty())
-        {
+        if !self.blind.has_beaten_target() && (self.blind.hands_remaining == 0 || hand.is_empty()) {
             if !self.blind.prevent_death {
                 self.update_jokers(UpdateEvent::AfterPlayerDeath {
                     chips_scored: self.blind.chips_scored,
@@ -1447,14 +1498,12 @@ impl GameState {
         if self.blind.has_beaten_target() || self.blind.prevent_death {
             self.finish_blind(hand);
             if self.blind.kind.is_boss() {
-                for card in hand.cards_mut() {
-                    card.clear_play_history();
-                }
+                hand::update_all(hand, &mut self.deck, Card::clear_play_history);
             }
-            for card in hand.cards_mut() {
+            hand::update_all(hand, &mut self.deck, |card| {
                 card.set_debuffed(false);
                 card.set_face_down(false);
-            }
+            });
         }
     }
 
@@ -1470,6 +1519,8 @@ impl GameState {
             let GameState {
                 blind,
                 deck,
+                hand_size,
+                starting_deck_size,
                 jokers,
                 money,
                 counters,
@@ -1487,6 +1538,8 @@ impl GameState {
                 joker_capacity,
                 consumable_slots,
                 modifiers,
+                hand_size,
+                *starting_deck_size,
             );
             jokers.trigger_in_context(event, &mut context)
         };
@@ -1511,7 +1564,7 @@ pub(crate) const BOSS_REROLL_COST: u16 = 10;
 
 pub struct Game {
     pub(crate) state: GameState,
-    pub(crate) hand: Hand,
+    pub(crate) hand: Vec<HandCard>,
     decision_point: DecisionPoint,
     shop_active: bool,
     pending_pack: Option<PendingPack>,
@@ -1531,7 +1584,7 @@ impl Game {
     pub(crate) fn with_rules(seed: u64, deck: Decks, stake: Stakes) -> Game {
         Game {
             state: GameState::with_rules(seed, deck, stake),
-            hand: Hand::new(),
+            hand: Vec::new(),
             decision_point: DecisionPoint::BlindSelection,
             shop_active: false,
             pending_pack: None,
@@ -1547,7 +1600,7 @@ impl Game {
         &self.state
     }
 
-    pub(crate) fn hand(&self) -> &Hand {
+    pub(crate) fn hand(&self) -> &[HandCard] {
         &self.hand
     }
 
@@ -1606,7 +1659,7 @@ impl Game {
                     .ok_or(ActionError::InvalidAction)?;
                 if self.state.blind.finished {
                     self.enter_shop().map_err(ActionError::Shop)?;
-                } else if self.state.blind.hands_remaining == 0 || self.hand.cards().is_empty() {
+                } else if self.state.blind.hands_remaining == 0 || self.hand.is_empty() {
                     self.state.counters.life = 0;
                     self.decision_point = DecisionPoint::RunComplete;
                 }
@@ -1621,7 +1674,7 @@ impl Game {
                 self.state.resolve_blind_end(&mut self.hand);
                 if self.state.blind.finished {
                     self.enter_shop().map_err(ActionError::Shop)?;
-                } else if self.hand.cards().is_empty() {
+                } else if self.hand.is_empty() {
                     self.state.counters.life = 0;
                     self.decision_point = DecisionPoint::RunComplete;
                 }
@@ -1665,7 +1718,7 @@ impl Game {
             }
             GameAction::UsePackConsumable { index, target } => {
                 let pending = self.pending_pack.as_mut().unwrap();
-                let mut empty = Hand::new();
+                let mut empty = Vec::new();
                 let hand = if pending.opening.has_hand() {
                     &mut self.hand
                 } else {
@@ -1693,25 +1746,24 @@ impl Game {
                         .map_err(ActionError::Consumable)?;
                 } else {
                     self.state
-                        .use_consumable(index, &mut Hand::new(), target)
+                        .use_consumable(index, &mut Vec::new(), target)
                         .map_err(ActionError::Consumable)?;
                 }
                 if self.decision_point == DecisionPoint::PlayingHand {
-                    if self.hand.cards().is_empty() && self.state.blind.hands_remaining > 0 {
+                    if self.hand.is_empty() && self.state.blind.hands_remaining > 0 {
                         self.state.deal_cards(&mut self.hand);
                     }
                     let modifiers = self.state.jokers.modifiers();
-                    for card in self.hand.cards_mut() {
+                    hand::update_all(&mut self.hand, &mut self.state.deck, |card| {
                         card.set_debuffed(self.state.blind.card_is_debuffed(card, modifiers));
-                    }
+                    });
                     self.state
                         .blind
-                        .choose_forced_card(self.hand.cards().len(), &mut self.state.rng);
+                        .choose_forced_card(self.hand.len(), &mut self.state.rng);
                     self.state.resolve_blind_end(&mut self.hand);
                     if self.state.blind.finished {
                         self.enter_shop().map_err(ActionError::Shop)?;
-                    } else if self.hand.cards().is_empty() || self.state.blind.hands_remaining == 0
-                    {
+                    } else if self.hand.is_empty() || self.state.blind.hands_remaining == 0 {
                         self.state.counters.life = 0;
                         self.decision_point = DecisionPoint::RunComplete;
                     }
@@ -1723,11 +1775,11 @@ impl Game {
                     .ok_or(ActionError::InvalidAction)?;
                 if self.decision_point == DecisionPoint::PlayingHand {
                     let modifiers = self.state.jokers.modifiers();
-                    for card in self.hand.cards_mut() {
+                    hand::update_all(&mut self.hand, &mut self.state.deck, |card| {
                         card.set_debuffed(self.state.blind.card_is_debuffed(card, modifiers));
-                    }
+                    });
                     if self.state.blind.boss_ability_disabled
-                        && self.hand.hand_size() < self.state.hand_size().max(0) as usize
+                        && self.hand.len() < self.state.hand_size().max(0) as usize
                     {
                         self.state.deal_cards(&mut self.hand);
                     }
@@ -1749,7 +1801,10 @@ impl Game {
             }
             GameAction::ReorderHand(order) => {
                 let forced = self.state.blind.forced_card_index;
-                assert!(self.hand.reorder(&order), "validated permutation");
+                assert!(
+                    hand::reorder(&mut self.hand, &order),
+                    "validated permutation"
+                );
                 if self.decision_point == DecisionPoint::PlayingHand {
                     self.state.blind.forced_card_index =
                         forced.and_then(|index| order.iter().position(|old| *old == index));
@@ -1780,27 +1835,26 @@ impl Game {
                     .is_some_and(|pending| pending.opening.has_hand()))
     }
 
-    pub(crate) fn active_hand(&self) -> Option<&Hand> {
+    pub(crate) fn active_hand(&self) -> Option<&[HandCard]> {
         self.has_active_hand().then_some(&self.hand)
     }
 
     fn reconcile_hand(&mut self) {
-        let mut cards = self.hand.take_cards();
-        for card in &mut cards {
+        let mut cards = std::mem::take(&mut self.hand);
+        hand::update_all(&mut cards, &mut self.state.deck, |card| {
             card.set_face_down(false);
             card.set_debuffed(false);
-        }
-        self.state.deck.discard_cards(cards);
-        self.state.deck.reset_deck();
+        });
+        self.state.deck.reset_draw_order();
     }
 
     fn begin_pack(&mut self, opening: PackOpening, previous_state: DecisionPoint) {
         if opening.has_hand() {
             self.reconcile_hand();
-            let size = (i64::from(self.state.deck.hand_size())
-                + self.state.jokers.hand_size_modifier())
-            .max(0) as usize;
-            self.state.deck.deal_cards(&mut self.hand, size);
+            let size = (i64::from(self.state.hand_size) + self.state.jokers.hand_size_modifier())
+                .max(0) as usize;
+            self.hand.extend(self.state.deck.draw_cards(size));
+            hand::sort(&mut self.hand);
         }
         self.pending_pack = Some(PendingPack {
             opening,
@@ -1864,6 +1918,14 @@ impl Game {
         };
     }
 
+    fn play_blind(&mut self, kind: BlindKind) {
+        self.hand.clear();
+        self.state.deck.reset_draw_order();
+        self.state.deck.shuffle(&mut self.state.rng);
+        self.state.begin_blind_as(kind);
+        self.state.deal_cards(&mut self.hand);
+    }
+
     pub(crate) fn select_blind(&mut self, kind: BlindKind) -> Result<(), DecisionError> {
         if self.decision_point != DecisionPoint::BlindSelection {
             return Err(DecisionError::InvalidPhase);
@@ -1873,14 +1935,9 @@ impl Game {
             return Err(DecisionError::InvalidBlindChoice);
         }
 
-        let retained = self.hand.take_cards();
-        self.state.deck.discard_cards(retained);
-        self.state.deck.reset_deck();
-        self.state.begin_blind_as(kind);
-        self.state.deal_cards(&mut self.hand);
+        self.play_blind(kind);
         self.state.resolve_blind_end(&mut self.hand);
-        self.decision_point = if (self.hand.cards().is_empty()
-            || self.state.blind.hands_remaining == 0)
+        self.decision_point = if (self.hand.is_empty() || self.state.blind.hands_remaining == 0)
             && !self.state.blind.finished
         {
             self.state.counters.life = 0;

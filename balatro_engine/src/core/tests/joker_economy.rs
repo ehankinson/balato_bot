@@ -113,7 +113,18 @@ fn round_end_economy_jokers_pay_only_for_their_current_state() {
     let mut cloud_nine = Jokers::new();
     cloud_nine.add(Joker::create_joker(JokerKind::Cloud9));
     let mut state = GameState::new(17);
-    state.deck.remove_cards_of_rank(Rank::Nine, 4);
+    let entries = state
+        .deck
+        .card_slots()
+        .filter(|(_, card)| card.rank() == Rank::Nine as u16)
+        .map(|(slot, card)| crate::core::hand::HandCard {
+            information: card.id(),
+            slot,
+        })
+        .collect::<Vec<_>>();
+    for entry in entries {
+        state.deck.remove_card_from_deck(entry);
+    }
     for suit in [Suit::Hearts, Suit::Clubs, Suit::Diamonds] {
         state
             .deck
@@ -126,7 +137,18 @@ fn round_end_economy_jokers_pay_only_for_their_current_state() {
         3
     );
     let mut no_nines = GameState::new(17);
-    no_nines.deck.remove_cards_of_rank(Rank::Nine, 4);
+    let entries = no_nines
+        .deck
+        .card_slots()
+        .filter(|(_, card)| card.rank() == Rank::Nine as u16)
+        .map(|(slot, card)| crate::core::hand::HandCard {
+            information: card.id(),
+            slot,
+        })
+        .collect::<Vec<_>>();
+    for entry in entries {
+        no_nines.deck.remove_card_from_deck(entry);
+    }
     assert_eq!(
         cloud_nine
             .update(

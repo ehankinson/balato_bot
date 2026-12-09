@@ -1,8 +1,8 @@
 use crate::core::blind::{BlindKind, ScoringCard, ScoringData};
-use crate::core::card::{Card, ScoringValues};
+use crate::core::card::ScoringValues;
 use crate::core::enums::{Enhancement, PokerHand};
 use crate::core::game::GameState;
-use crate::core::hand::Hand;
+use crate::core::hand::{self, HandCard};
 use crate::core::joker::{JokerScoringEffect, TriggerEvent};
 
 #[derive(Debug)]
@@ -20,8 +20,8 @@ impl ScoreAccumulator {
 
     fn apply_card_values(&mut self, values: ScoringValues) {
         self.chips += values.chips as u64;
-        self.mult += values.add_mult;
-        self.mult *= values.x_mult;
+        self.mult += values.add_mult as f32;
+        self.mult *= values.x_mult as f32;
     }
 
     fn apply_joker_scoring_effect(&mut self, effect: &JokerScoringEffect) {
@@ -44,8 +44,8 @@ pub(crate) struct ScoreResult {
 
 pub(crate) fn execute_hand(
     state: &mut GameState,
-    played_cards: &mut [Card],
-    held_hand: &mut Hand,
+    played_cards: &mut [HandCard],
+    held_hand: &mut Vec<HandCard>,
     hand_indices: &[usize],
     hand_type: PokerHand,
     mut scoring_data: ScoringData,
@@ -54,7 +54,7 @@ pub(crate) fn execute_hand(
     let joker_count = state.jokers.as_slice().len() as u8;
     let joker_len = usize::from(joker_count);
     let held_retriggers = state.jokers.mime_count();
-    let original_held_count = held_hand.cards().len();
+    let original_held_count = held_hand.len();
 
     let scoring_card_indices = hand_indices
         .iter()
@@ -70,7 +70,7 @@ pub(crate) fn execute_hand(
     for joker_index in 0..joker_len {
         let effect = {
             let event = TriggerEvent::HandPlayed {
-                played_cards,
+                played_cards: &hand::resolve(played_cards, &state.deck),
                 scoring_card_indices: &scoring_card_indices,
                 hand_type,
             };
@@ -93,18 +93,18 @@ pub(crate) fn execute_hand(
     for joker_index in 0..joker_len {
         let effect = {
             let event = TriggerEvent::BeforePlayedCards {
-                played_cards: &played_cards,
-                held_cards: held_hand.cards(),
+                played_cards: &hand::resolve(played_cards, &state.deck),
+                held_cards: &hand::resolve(held_hand, &state.deck),
             };
             state.trigger_joker_at(joker_index, &event, joker_count)
         };
         score.apply(effect.chips, effect.add_mult, effect.x_mult);
         state.apply_scoring_joker_effect(&effect, played_cards, held_hand);
     }
-    for index in original_held_count..held_hand.cards().len() {
+    for index in original_held_count..held_hand.len() {
         scoring_data.scoring_held_cards.push(ScoringCard {
             index,
-            id: held_hand.cards()[index].id(),
+            id: held_hand[index].id(),
         });
     }
 
@@ -119,17 +119,31 @@ pub(crate) fn execute_hand(
             continue;
         }
 
-        let mut trigger_count = if played_cards[card_index].is_debuffed() {
+        let mut trigger_count = if state
+            .deck
+            .card(played_cards[card_index].slot)
+            .unwrap()
+            .is_debuffed()
+        {
             1
         } else {
-            played_cards[card_index].scoring_values.trigger
+            state
+                .deck
+                .card(played_cards[card_index].slot)
+                .unwrap()
+                .scoring_values
+                .trigger
         };
         for joker_index in 0..joker_len {
             let retriggers = {
                 let event = TriggerEvent::PlayedCard {
-                    card: &played_cards[card_index],
-                    played_cards,
-                    held_cards: held_hand.cards(),
+                    card: &state
+                        .deck
+                        .card(played_cards[card_index].slot)
+                        .expect("live played slot")
+                        .clone(),
+                    played_cards: &hand::resolve(played_cards, &state.deck),
+                    held_cards: &hand::resolve(held_hand, &state.deck),
                     card_index,
                     scoring_card_indices: &scoring_card_indices,
                     hand_type: Some(hand_type),
@@ -141,7 +155,13 @@ pub(crate) fn execute_hand(
         }
 
         for _ in 0..trigger_count {
-            let card_values = state.played_card_values(&played_cards[card_index]);
+            let card_values = state.played_card_values(
+                &state
+                    .deck
+                    .card(played_cards[card_index].slot)
+                    .unwrap()
+                    .clone(),
+            );
             score.apply_card_values(card_values);
 
             for joker_index in 0..joker_len {
@@ -150,9 +170,13 @@ pub(crate) fn execute_hand(
                 }
                 let effect = {
                     let event = TriggerEvent::PlayedCard {
-                        card: &played_cards[card_index],
-                        played_cards,
-                        held_cards: held_hand.cards(),
+                        card: &state
+                            .deck
+                            .card(played_cards[card_index].slot)
+                            .expect("live played slot")
+                            .clone(),
+                        played_cards: &hand::resolve(played_cards, &state.deck),
+                        held_cards: &hand::resolve(held_hand, &state.deck),
                         card_index,
                         scoring_card_indices: &scoring_card_indices,
                         hand_type: Some(hand_type),
@@ -166,8 +190,13 @@ pub(crate) fn execute_hand(
         }
     }
 
-    for card_index in 0..held_hand.cards().len() {
-        if held_hand.cards()[card_index].is_debuffed() {
+    for card_index in 0..held_hand.len() {
+        if state
+            .deck
+            .card(held_hand[card_index].slot)
+            .unwrap()
+            .is_debuffed()
+        {
             continue;
         }
         if !scoring_data
@@ -178,10 +207,17 @@ pub(crate) fn execute_hand(
             continue;
         }
 
-        for _ in
-            0..held_retriggers + usize::from(held_hand.cards()[card_index].scoring_values.trigger)
+        for _ in 0..held_retriggers
+            + usize::from(
+                state
+                    .deck
+                    .card(held_hand[card_index].slot)
+                    .unwrap()
+                    .scoring_values
+                    .trigger,
+            )
         {
-            if held_hand.cards()[card_index].enhancement() == Enhancement::Steel as u16 {
+            if held_hand[card_index].enhancement() == Enhancement::Steel as u16 {
                 score.multiply_mult(1.5);
             }
 
@@ -191,8 +227,12 @@ pub(crate) fn execute_hand(
                 }
                 let effect = {
                     let event = TriggerEvent::HeldCard {
-                        card: &held_hand.cards()[card_index],
-                        held_cards: held_hand.cards(),
+                        card: &state
+                            .deck
+                            .card(held_hand[card_index].slot)
+                            .expect("live held slot")
+                            .clone(),
+                        held_cards: &hand::resolve(held_hand, &state.deck),
                         card_index,
                     };
                     state.trigger_joker_at(joker_index, &event, joker_count)
@@ -206,9 +246,9 @@ pub(crate) fn execute_hand(
     for joker_index in 0..joker_len {
         let effect = {
             let event = TriggerEvent::AfterHand {
-                played_cards,
+                played_cards: &hand::resolve(played_cards, &state.deck),
                 scoring_card_indices: &scoring_card_indices,
-                held_cards: held_hand.cards(),
+                held_cards: &hand::resolve(held_hand, &state.deck),
                 hand_type: Some(hand_type),
                 hands_remaining: state.blind.hands_remaining,
                 discards_remaining: state.blind.discards_remaining,

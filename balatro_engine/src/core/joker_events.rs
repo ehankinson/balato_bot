@@ -16,6 +16,8 @@ use crate::core::joker_types::{
 pub(crate) struct JokerContext<'a> {
     pub(crate) blind: &'a mut BlindState,
     pub(crate) deck: &'a mut Deck,
+    hand_size: &'a mut i32,
+    starting_deck_size: u16,
     pub(crate) money: &'a mut i16,
     pub(crate) counters: &'a mut GameCounters,
     pub(crate) most_played_hand: Option<PokerHand>,
@@ -72,6 +74,8 @@ impl<'a> JokerContext<'a> {
             joker_capacity,
             consumable_slots,
             modifiers,
+            &mut state.hand_size,
+            state.starting_deck_size,
         )
     }
 
@@ -86,10 +90,14 @@ impl<'a> JokerContext<'a> {
         joker_capacity: usize,
         consumable_slots: usize,
         modifiers: JokerModifiers,
+        hand_size: &'a mut i32,
+        starting_deck_size: u16,
     ) -> Self {
         Self {
             blind,
             deck,
+            hand_size,
+            starting_deck_size,
             money,
             counters,
             most_played_hand,
@@ -856,6 +864,8 @@ impl Jokers {
                 let GameState {
                     blind,
                     deck,
+                    hand_size,
+                    starting_deck_size,
                     jokers,
                     money,
                     counters,
@@ -873,6 +883,8 @@ impl Jokers {
                     joker_capacity,
                     consumable_slots,
                     modifiers,
+                    hand_size,
+                    *starting_deck_size,
                 );
                 let effect = jokers.update_at(index, &event, &mut context);
                 let removed =
@@ -913,6 +925,8 @@ impl Jokers {
             let GameState {
                 blind,
                 deck,
+                hand_size,
+                starting_deck_size,
                 jokers,
                 money,
                 counters,
@@ -930,6 +944,8 @@ impl Jokers {
                 joker_capacity,
                 consumable_slots,
                 modifiers,
+                hand_size,
+                *starting_deck_size,
             );
             let kind = jokers
                 .effective_index(index)
@@ -959,7 +975,9 @@ fn apply_game_effect(effect: &JokerEffect, context: &mut JokerContext<'_>, joker
         context.deck.clear_debuffs();
     }
     context.blind.prevent_death |= game_state_effect.prevent_death;
-    context.deck.adjust_hand_size(game_state_effect.hand_size);
+    *context.hand_size = context
+        .hand_size
+        .saturating_add(i32::from(game_state_effect.hand_size));
     if game_state_effect.hands >= 0 {
         context.blind.hands_remaining = context
             .blind
@@ -1069,36 +1087,11 @@ impl Joker {
             return JokerEffect::default();
         }
 
-        let (played, held) = match event {
-            TriggerEvent::PlayedCard {
-                played_cards,
-                held_cards,
-                ..
-            }
-            | TriggerEvent::AfterHand {
-                played_cards,
-                held_cards,
-                ..
-            }
-            | TriggerEvent::BeforePlayedCards {
-                played_cards,
-                held_cards,
-            } => (*played_cards, *held_cards),
-            _ => (&[][..], &[][..]),
-        };
         if matches!(
             self.kind,
             JokerKind::Steel | JokerKind::Stone | JokerKind::Erosion | JokerKind::DriversLicense
         ) {
-            context.owned = OwnedCardCounts::from_cards(
-                context
-                    .deck
-                    .cards()
-                    .iter()
-                    .chain(context.deck.discarded_cards())
-                    .chain(played)
-                    .chain(held),
-            );
+            context.owned = OwnedCardCounts::from_cards(context.deck.owned_cards());
         }
         match (event, self.trigger) {
             (TriggerEvent::HandPlayed { .. }, _)
@@ -1761,16 +1754,8 @@ impl Joker {
             return JokerEffect::default();
         }
 
-        if let (JokerKind::Cloud9, UpdateEvent::RoundCompleted { held_cards }) = (self.kind, event)
-        {
-            context.owned = OwnedCardCounts::from_cards(
-                context
-                    .deck
-                    .cards()
-                    .iter()
-                    .chain(context.deck.discarded_cards())
-                    .chain(*held_cards),
-            );
+        if let (JokerKind::Cloud9, UpdateEvent::RoundCompleted { .. }) = (self.kind, event) {
+            context.owned = OwnedCardCounts::from_cards(context.deck.owned_cards());
         }
         let mut effect = JokerEffect::default();
         match (event, self.kind) {
@@ -2177,8 +2162,7 @@ fn add_scoring_effect(
         JokerKind::Stone => effect.chips += context.owned.stone as i32 * 25,
         JokerKind::Erosion => {
             effect.add_mult += context
-                .deck
-                .starting_size()
+                .starting_deck_size
                 .saturating_sub(context.owned.count as u16) as i32
                 * 4;
         }

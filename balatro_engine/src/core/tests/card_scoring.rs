@@ -7,10 +7,10 @@ fn card(enhancement: Enhancement, edition: Edition, seal: Seal) -> Card {
     Card::new(Rank::King, Suit::Clubs, enhancement, edition, seal)
 }
 
-fn hand_of(cards: impl IntoIterator<Item = Card>) -> Hand {
-    let mut hand = Hand::new();
+fn hand_of(state: &mut GameState, cards: impl IntoIterator<Item = Card>) -> Vec<HandCard> {
+    let mut hand = Vec::new();
     for card in cards {
-        hand.add_card(card);
+        hand.push(state.deck.register_card(card));
     }
     hand
 }
@@ -38,7 +38,7 @@ fn played_card_additive_mult_applies_before_all_card_multipliers() {
         (Enhancement::Gold, Edition::None, 15, 1.0),
     ] {
         let mut state = state_with(&[]);
-        let mut hand = hand_of([card(enhancement, edition, Seal::None)]);
+        let mut hand = hand_of(&mut state, [card(enhancement, edition, Seal::None)]);
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!((result.chips, result.mult), (chips, mult));
         assert_eq!(state.money, 0);
@@ -48,7 +48,10 @@ fn played_card_additive_mult_applies_before_all_card_multipliers() {
 #[test]
 fn red_seal_repeats_card_edition_and_played_jokers_additively() {
     let mut state = state_with(&[JokerKind::HangingChad, JokerKind::SmileyFace]);
-    let mut hand = hand_of([card(Enhancement::Mult, Edition::Polychrome, Seal::Red)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Mult, Edition::Polychrome, Seal::Red)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     // Four activations: original + Red + Chad's two. Each adds 4, multiplies 1.5, adds Smiley's 5.
     assert_eq!(result.chips, 45);
@@ -58,26 +61,32 @@ fn red_seal_repeats_card_edition_and_played_jokers_additively() {
 #[test]
 fn non_scoring_cards_do_not_activate_seals_enhancements_or_editions() {
     let mut state = state_with(&[]);
-    let mut hand = hand_of([
-        Card::new(
-            Rank::Two,
-            Suit::Clubs,
-            Enhancement::Glass,
-            Edition::Foil,
-            Seal::Gold,
-        ),
-        card(Enhancement::None, Edition::None, Seal::None),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            Card::new(
+                Rank::Two,
+                Suit::Clubs,
+                Enhancement::Glass,
+                Edition::Foil,
+                Seal::Gold,
+            ),
+            card(Enhancement::None, Edition::None, Seal::None),
+        ],
+    );
     let result = state.play_hand(&mut hand, vec![0, 1]).unwrap();
     assert_eq!((result.chips, result.mult), (15, 1.0));
     assert_eq!(state.money, 0);
-    assert_eq!(state.deck.discarded_cards().len(), 2);
+    assert_eq!(state.discarded_cards(&hand).len(), 2);
 }
 
 #[test]
 fn gold_seal_pays_on_each_scoring_activation_before_bootstraps() {
     let mut state = state_with(&[JokerKind::HangingChad, JokerKind::Bootstraps]);
-    let mut hand = hand_of([card(Enhancement::None, Edition::None, Seal::Gold)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::None, Edition::None, Seal::Gold)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(state.money, 9);
     assert_eq!((result.chips, result.mult), (35, 3.0));
@@ -86,12 +95,15 @@ fn gold_seal_pays_on_each_scoring_activation_before_bootstraps() {
 #[test]
 fn held_seals_do_not_pay_gold_or_generate_purple_during_scoring() {
     let mut state = state_with(&[]);
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::None, Edition::None, Seal::Gold),
-        card(Enhancement::None, Edition::None, Seal::Purple),
-        card(Enhancement::None, Edition::None, Seal::Blue),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::None, Edition::None, Seal::Gold),
+            card(Enhancement::None, Edition::None, Seal::Purple),
+            card(Enhancement::None, Edition::None, Seal::Blue),
+        ],
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(state.money, 0);
     assert!(state.consumables.is_empty());
@@ -100,10 +112,13 @@ fn held_seals_do_not_pay_gold_or_generate_purple_during_scoring() {
 #[test]
 fn held_steel_and_baron_repeat_for_red_seal_and_mime_but_editions_do_not() {
     let mut state = state_with(&[JokerKind::Mime, JokerKind::Baron]);
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::Steel, Edition::Holographic, Seal::Red),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::Steel, Edition::Holographic, Seal::Red),
+        ],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!((result.chips, result.mult), (15, 1.5_f32.powi(6)));
 }
@@ -118,13 +133,19 @@ fn held_bonus_mult_glass_and_editions_never_score_as_played_cards() {
     ] {
         for edition in [Edition::Foil, Edition::Holographic, Edition::Polychrome] {
             let mut state = state_with(&[]);
-            let mut hand = hand_of([
-                card(Enhancement::None, Edition::None, Seal::None),
-                card(enhancement, edition, Seal::Red),
-            ]);
+            let mut hand = hand_of(
+                &mut state,
+                [
+                    card(Enhancement::None, Edition::None, Seal::None),
+                    card(enhancement, edition, Seal::Red),
+                ],
+            );
             let result = state.play_hand(&mut hand, vec![0]).unwrap();
             assert_eq!((result.chips, result.mult), (15, 1.0));
-            assert_eq!(hand.cards()[0].enhancement(), enhancement as u16);
+            assert_eq!(
+                hand::resolve(&hand, &state.deck)[0].enhancement(),
+                enhancement as u16
+            );
         }
     }
 }
@@ -144,15 +165,18 @@ fn plant_suppresses_every_played_and_held_card_effect() {
                 state_with(&[JokerKind::Mime, JokerKind::OopsAll6s, JokerKind::OopsAll6s]);
             state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
             state.blind.score_requirement = 1;
-            let mut hand = hand_of([
-                card(enhancement, Edition::Polychrome, seal),
-                card(enhancement, Edition::Foil, seal),
-            ]);
+            let mut hand = hand_of(
+                &mut state,
+                [
+                    card(enhancement, Edition::Polychrome, seal),
+                    card(enhancement, Edition::Foil, seal),
+                ],
+            );
             let result = state.play_hand(&mut hand, vec![0]).unwrap();
             assert_eq!((result.chips, result.mult), (5, 1.0));
             assert_eq!(state.money, 8, "only the boss reward and unused hands pay");
             assert!(state.consumables.is_empty());
-            assert_eq!(state.deck.discarded_cards().len(), 1);
+            assert_eq!(state.discarded_cards(&hand).len(), 1);
         }
     }
 }
@@ -172,7 +196,10 @@ fn observatory_multiplies_after_jokers_and_counts_only_matching_planets() {
     state
         .add_consumable(Consumable::Planet(Planet::Pluto))
         .unwrap();
-    let mut hand = hand_of([card(Enhancement::None, Edition::None, Seal::None)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::None, Edition::None, Seal::None)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(result.mult, 5.0 * 2.25);
     assert_eq!(state.consumables.len(), 3);
@@ -184,7 +211,10 @@ fn planets_without_observatory_do_not_multiply_scores() {
     state
         .add_consumable(Consumable::Planet(Planet::Pluto))
         .unwrap();
-    let mut hand = hand_of([card(Enhancement::None, Edition::None, Seal::None)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::None, Edition::None, Seal::None)],
+    );
     assert_eq!(state.play_hand(&mut hand, vec![0]).unwrap().mult, 1.0);
 }
 
@@ -193,13 +223,16 @@ fn gold_and_blue_round_effects_use_held_cards_before_refill_and_pay_once() {
     let mut state = state_with(&[]);
     state.money = 2;
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::Gold, Edition::None, Seal::Blue),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::Gold, Edition::None, Seal::Blue),
+        ],
+    );
     let deck_size = state.deck.size();
     state.play_hand(&mut hand, vec![0]).unwrap();
-    assert_eq!(hand.hand_size(), 1);
+    assert_eq!(hand.len(), 1);
     assert_eq!(state.deck.size(), deck_size);
     assert_eq!(
         state.money, 12,
@@ -219,14 +252,28 @@ fn gold_and_blue_round_effects_use_held_cards_before_refill_and_pay_once() {
 fn winning_hand_does_not_pay_newly_drawn_gold_cards_or_blue_seals() {
     let mut state = state_with(&[]);
     for index in 0..usize::from(state.deck.size()) {
-        let card = state.deck.card_mut(index).unwrap();
-        card.set_enhancement(Enhancement::Gold);
-        card.set_seal(Seal::Blue);
+        let slot = state.deck.draw_order()[index];
+        state
+            .deck
+            .update_card(
+                &mut HandCard {
+                    information: 0,
+                    slot,
+                },
+                |card| {
+                    card.set_enhancement(Enhancement::Gold);
+                    card.set_seal(Seal::Blue);
+                },
+            )
+            .unwrap();
     }
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([card(Enhancement::Gold, Edition::None, Seal::Blue)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Gold, Edition::None, Seal::Blue)],
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
-    assert!(hand.cards().is_empty());
+    assert!(hand::resolve(&hand, &state.deck).is_empty());
     assert_eq!(state.money, 6);
     assert!(state.consumables.is_empty());
 }
@@ -235,10 +282,13 @@ fn winning_hand_does_not_pay_newly_drawn_gold_cards_or_blue_seals() {
 fn gold_red_round_effects_repeat_with_mime() {
     let mut state = state_with(&[JokerKind::Mime]);
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::Gold, Edition::Polychrome, Seal::Red),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::Gold, Edition::Polychrome, Seal::Red),
+        ],
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(
         state.money, 16,
@@ -252,17 +302,20 @@ fn blue_seal_uses_last_hand_not_most_played_and_mime_obeys_capacity() {
     state.counters.poker_hands_played[PokerHand::Flush as usize - 1] = 20;
     state.consumable_capacity = 2;
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        Card::new(
-            Rank::King,
-            Suit::Hearts,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        card(Enhancement::None, Edition::None, Seal::Blue),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            Card::new(
+                Rank::King,
+                Suit::Hearts,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            card(Enhancement::None, Edition::None, Seal::Blue),
+        ],
+    );
     state.play_hand(&mut hand, vec![0, 1]).unwrap();
     assert_eq!(state.consumables.len(), 2);
     assert!(
@@ -281,7 +334,10 @@ fn blue_seal_with_full_inventory_or_no_last_hand_generates_nothing() {
             state.consumable_capacity = 0;
         }
         state.blind.chips_scored = state.blind.score_requirement;
-        let hand = hand_of([card(Enhancement::Gold, Edition::None, Seal::Blue)]);
+        let hand = hand_of(
+            &mut state,
+            [card(Enhancement::Gold, Edition::None, Seal::Blue)],
+        );
         if full {
             state.blind.current_hand = Some(PokerHand::Pair);
         }
@@ -296,10 +352,13 @@ fn losing_round_has_no_gold_or_blue_effects_but_mr_bones_save_does() {
         let mut state = state_with(if saved { &[JokerKind::MrBones] } else { &[] });
         state.blind.hands_remaining = 1;
         state.blind.score_requirement = 60;
-        let mut hand = hand_of([
-            card(Enhancement::None, Edition::None, Seal::None),
-            card(Enhancement::Gold, Edition::None, Seal::Blue),
-        ]);
+        let mut hand = hand_of(
+            &mut state,
+            [
+                card(Enhancement::None, Edition::None, Seal::None),
+                card(Enhancement::Gold, Edition::None, Seal::Blue),
+            ],
+        );
         state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(state.blind.finished, saved);
         assert_eq!(state.consumables.len(), usize::from(saved));
@@ -313,10 +372,13 @@ fn purple_seals_generate_once_per_discard_and_obey_capacity_and_duplicates() {
     state
         .add_consumable(Consumable::Tarot(Tarot::Fool))
         .unwrap();
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::Purple),
-        card(Enhancement::None, Edition::None, Seal::Purple),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::Purple),
+            card(Enhancement::None, Edition::None, Seal::Purple),
+        ],
+    );
     state.discard_selected_cards(&mut hand, vec![0, 1]).unwrap();
     assert_eq!(state.consumables.len(), 2);
     assert!(
@@ -329,8 +391,14 @@ fn purple_seals_generate_once_per_discard_and_obey_capacity_and_duplicates() {
 fn purple_generation_is_seeded_and_invalid_discard_is_inert() {
     let mut states = [state_with(&[]), state_with(&[])];
     let mut hands = [
-        hand_of([card(Enhancement::None, Edition::None, Seal::Purple)]),
-        hand_of([card(Enhancement::None, Edition::None, Seal::Purple)]),
+        hand_of(
+            &mut states[0],
+            [card(Enhancement::None, Edition::None, Seal::Purple)],
+        ),
+        hand_of(
+            &mut states[1],
+            [card(Enhancement::None, Edition::None, Seal::Purple)],
+        ),
     ];
     assert!(
         states[0]
@@ -360,8 +428,11 @@ fn purple_is_suppressed_by_debuff_and_full_capacity_without_rng_rolls() {
         }
         let mut purple = card(Enhancement::None, Edition::None, Seal::Purple);
         purple.set_debuffed(debuffed);
-        let mut hand = hand_of([purple]);
-        let mut control_hand = hand_of([card(Enhancement::None, Edition::None, Seal::None)]);
+        let mut hand = hand_of(&mut state, [purple]);
+        let mut control_hand = hand_of(
+            &mut control,
+            [card(Enhancement::None, Edition::None, Seal::None)],
+        );
         state.discard_selected_cards(&mut hand, vec![0]).unwrap();
         control
             .discard_selected_cards(&mut control_hand, vec![0])
@@ -375,10 +446,13 @@ fn purple_is_suppressed_by_debuff_and_full_capacity_without_rng_rolls() {
 fn hook_discards_trigger_purple_without_using_a_discard() {
     let mut state = state_with(&[]);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Hook));
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::Purple),
-        card(Enhancement::None, Edition::None, Seal::Purple),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::Purple),
+            card(Enhancement::None, Edition::None, Seal::Purple),
+        ],
+    );
     assert_eq!(state.apply_hook_discard(&mut hand).len(), 2);
     assert_eq!(state.consumables.len(), 2);
     assert_eq!(state.blind.discards_used, 0);
@@ -389,7 +463,7 @@ fn played_purple_and_blue_seals_do_not_generate_consumables() {
     for seal in [Seal::Purple, Seal::Blue] {
         let mut state = state_with(&[]);
         state.blind.score_requirement = 1;
-        let mut hand = hand_of([card(Enhancement::None, Edition::None, seal)]);
+        let mut hand = hand_of(&mut state, [card(Enhancement::None, Edition::None, seal)]);
         state.play_hand(&mut hand, vec![0]).unwrap();
         assert!(state.consumables.is_empty());
     }
@@ -420,7 +494,10 @@ fn lucky_rolls_are_independent_seeded_and_repeat_per_red_activation() {
                 cat += 0.25;
             }
         }
-        let mut hand = hand_of([card(Enhancement::Lucky, Edition::None, Seal::Red)]);
+        let mut hand = hand_of(
+            &mut state,
+            [card(Enhancement::Lucky, Edition::None, Seal::Red)],
+        );
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(
             (result.chips, result.mult, state.money),
@@ -438,7 +515,10 @@ fn oops_doubles_lucky_odds_and_copied_cat_grows_only_once() {
         state.jokers.add(Joker::create_joker(JokerKind::OopsAll6s));
     }
     state.blind.hands_remaining = 1;
-    let mut hand = hand_of([card(Enhancement::Lucky, Edition::None, Seal::Red)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Lucky, Edition::None, Seal::Red)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(state.money, 40);
     assert_eq!(result.mult, 41.0 * 1.5 * 1.5);
@@ -454,19 +534,22 @@ fn glass_destruction_is_once_per_card_after_score_and_updates_scalers() {
         JokerKind::OopsAll6s,
     ]);
     state.blind.hands_remaining = 2;
-    let mut hand = hand_of([
-        card(Enhancement::Glass, Edition::None, Seal::Red),
-        card(Enhancement::None, Edition::None, Seal::None),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::Glass, Edition::None, Seal::Red),
+            card(Enhancement::None, Edition::None, Seal::None),
+        ],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(
         result.mult, 16.0,
         "four Glass activations, scaler growth follows scoring"
     );
-    assert!(state.deck.discarded_cards().is_empty());
+    assert!(state.discarded_cards(&hand).is_empty());
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(result.mult, 1.75 * 2.0);
-    assert_eq!(state.deck.discarded_cards().len(), 1);
+    assert_eq!(state.discarded_cards(&hand).len(), 1);
 }
 
 #[test]
@@ -484,9 +567,12 @@ fn glass_roll_is_seeded_and_oops_doubles_probability() {
             state.rng = ChaCha12Rng::seed_from_u64(seed);
             let mut expected_rng = ChaCha12Rng::seed_from_u64(seed);
             let expected_break = expected_rng.random_bool(if doubled { 0.5 } else { 0.25 });
-            let mut hand = hand_of([card(Enhancement::Glass, Edition::None, Seal::Red)]);
+            let mut hand = hand_of(
+                &mut state,
+                [card(Enhancement::Glass, Edition::None, Seal::Red)],
+            );
             state.play_hand(&mut hand, vec![0]).unwrap();
-            assert_eq!(state.deck.discarded_cards().is_empty(), expected_break);
+            assert_eq!(state.discarded_cards(&hand).is_empty(), expected_break);
             assert_eq!(state.rng.random::<u64>(), expected_rng.random::<u64>());
             broke |= expected_break;
             survived |= !expected_break;
@@ -500,35 +586,41 @@ fn glass_non_scoring_and_whole_hand_debuff_do_not_roll_destruction() {
     let mut state = state_with(&[JokerKind::OopsAll6s, JokerKind::OopsAll6s]);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Psychich));
     state.blind.hands_remaining = 1;
-    let mut hand = hand_of([card(Enhancement::Glass, Edition::None, Seal::Red)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Glass, Edition::None, Seal::Red)],
+    );
     let seed = 503;
     state.rng = ChaCha12Rng::seed_from_u64(seed);
     let mut expected_rng = ChaCha12Rng::seed_from_u64(seed);
     assert_eq!(state.play_hand(&mut hand, vec![0]).unwrap().score, 0.0);
-    assert_eq!(state.deck.discarded_cards().len(), 1);
+    assert_eq!(state.discarded_cards(&hand).len(), 1);
     assert_eq!(state.rng.random::<u64>(), expected_rng.random::<u64>());
 }
 
 #[test]
 fn stone_scores_without_rank_suit_or_low_rank_retrigger() {
     let mut state = state_with(&[JokerKind::Hack, JokerKind::Scholar, JokerKind::Greedy]);
-    let mut hand = hand_of([
-        Card::new(
-            Rank::Two,
-            Suit::Diamonds,
-            Enhancement::Stone,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Ace,
-            Suit::Diamonds,
-            Enhancement::Stone,
-            Edition::None,
-            Seal::None,
-        ),
-        card(Enhancement::None, Edition::None, Seal::None),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            Card::new(
+                Rank::Two,
+                Suit::Diamonds,
+                Enhancement::Stone,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Ace,
+                Suit::Diamonds,
+                Enhancement::Stone,
+                Edition::None,
+                Seal::None,
+            ),
+            card(Enhancement::None, Edition::None, Seal::None),
+        ],
+    );
     let result = state.play_hand(&mut hand, vec![0, 1, 2]).unwrap();
     assert_eq!(result.hand, PokerHand::HighCard);
     assert_eq!((result.chips, result.mult), (115, 1.0));
@@ -538,7 +630,10 @@ fn stone_scores_without_rank_suit_or_low_rank_retrigger() {
 #[test]
 fn all_stone_hand_is_high_card_and_stones_never_create_a_pair_or_flush() {
     let mut state = state_with(&[]);
-    let mut hand = hand_of((0..5).map(|_| card(Enhancement::Stone, Edition::None, Seal::Red)));
+    let mut hand = hand_of(
+        &mut state,
+        (0..5).map(|_| card(Enhancement::Stone, Edition::None, Seal::Red)),
+    );
     let result = state.play_hand(&mut hand, vec![0, 1, 2, 3, 4]).unwrap();
     assert_eq!(result.hand, PokerHand::HighCard);
     assert_eq!(result.chips, 505);
@@ -553,7 +648,10 @@ fn wild_activates_all_suit_scoring_and_economy_jokers() {
         JokerKind::Gluttonous,
         JokerKind::RoughGem,
     ]);
-    let mut hand = hand_of([card(Enhancement::Wild, Edition::None, Seal::Red)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Wild, Edition::None, Seal::Red)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(result.mult, 25.0);
     assert_eq!(state.money, 2);
@@ -567,7 +665,10 @@ fn wild_bloodstone_arrowhead_and_onyx_apply_their_suit_effects() {
         JokerKind::Arrowhead,
         JokerKind::OnyxAgate,
     ]);
-    let mut hand = hand_of([card(Enhancement::Wild, Edition::None, Seal::None)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Wild, Edition::None, Seal::None)],
+    );
     let result = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!((result.chips, result.mult), (65, 8.5));
 }
@@ -576,8 +677,10 @@ fn wild_bloodstone_arrowhead_and_onyx_apply_their_suit_effects() {
 fn flower_pot_uses_each_wild_once_and_requires_four_scoring_cards() {
     for count in [3, 4] {
         let mut state = state_with(&[JokerKind::FlowerPot, JokerKind::Splash]);
-        let mut hand =
-            hand_of((0..count).map(|_| card(Enhancement::Wild, Edition::None, Seal::None)));
+        let mut hand = hand_of(
+            &mut state,
+            (0..count).map(|_| card(Enhancement::Wild, Edition::None, Seal::None)),
+        );
         let result = state.play_hand(&mut hand, (0..count).collect()).unwrap();
         assert_eq!(result.mult, if count == 4 { 21.0 } else { 3.0 });
     }
@@ -587,8 +690,10 @@ fn flower_pot_uses_each_wild_once_and_requires_four_scoring_cards() {
 fn seeing_double_needs_two_cards_even_if_the_first_is_wild() {
     for count in [1, 2] {
         let mut state = state_with(&[JokerKind::SeeingDouble]);
-        let mut hand =
-            hand_of((0..count).map(|_| card(Enhancement::Wild, Edition::None, Seal::None)));
+        let mut hand = hand_of(
+            &mut state,
+            (0..count).map(|_| card(Enhancement::Wild, Edition::None, Seal::None)),
+        );
         let result = state.play_hand(&mut hand, (0..count).collect()).unwrap();
         assert_eq!(result.mult, if count == 2 { 4.0 } else { 1.0 });
     }
@@ -598,16 +703,19 @@ fn seeing_double_needs_two_cards_even_if_the_first_is_wild() {
 fn blackboard_accepts_held_wild_but_not_stone() {
     for enhancement in [Enhancement::Wild, Enhancement::Stone] {
         let mut state = state_with(&[JokerKind::Blackboard]);
-        let mut hand = hand_of([
-            card(Enhancement::None, Edition::None, Seal::None),
-            Card::new(
-                Rank::Two,
-                Suit::Hearts,
-                enhancement,
-                Edition::None,
-                Seal::None,
-            ),
-        ]);
+        let mut hand = hand_of(
+            &mut state,
+            [
+                card(Enhancement::None, Edition::None, Seal::None),
+                Card::new(
+                    Rank::Two,
+                    Suit::Hearts,
+                    enhancement,
+                    Edition::None,
+                    Seal::None,
+                ),
+            ],
+        );
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(
             result.mult,
@@ -624,37 +732,40 @@ fn blackboard_accepts_held_wild_but_not_stone() {
 fn debuffed_wild_keeps_printed_suit_for_detection_but_not_wild_suit_effects() {
     let mut state = state_with(&[JokerKind::Greedy, JokerKind::RoughGem]);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
-    let mut hand = hand_of([
-        Card::new(
-            Rank::Two,
-            Suit::Diamonds,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Four,
-            Suit::Diamonds,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Six,
-            Suit::Diamonds,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Eight,
-            Suit::Diamonds,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        card(Enhancement::Wild, Edition::None, Seal::None),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            Card::new(
+                Rank::Two,
+                Suit::Diamonds,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Four,
+                Suit::Diamonds,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Six,
+                Suit::Diamonds,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Eight,
+                Suit::Diamonds,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            card(Enhancement::Wild, Edition::None, Seal::None),
+        ],
+    );
     let result = state.play_hand(&mut hand, vec![0, 1, 2, 3, 4]).unwrap();
     assert_eq!(result.hand, PokerHand::HighCard);
     assert_eq!(result.mult, 1.0);
@@ -709,7 +820,10 @@ fn lucky_base_and_doubled_odds_consume_two_independent_rolls() {
             let factor = if doubled { 2.0 } else { 1.0 };
             let mult_success = oracle.random_bool(factor / 5.0);
             let money_success = oracle.random_bool(factor / 15.0);
-            let mut hand = hand_of([card(Enhancement::Lucky, Edition::Polychrome, Seal::Gold)]);
+            let mut hand = hand_of(
+                &mut state,
+                [card(Enhancement::Lucky, Edition::Polychrome, Seal::Gold)],
+            );
             let score = state.play_hand(&mut hand, vec![0]).unwrap();
             assert_eq!(score.mult, (if mult_success { 21.0 } else { 1.0 }) * 1.5);
             assert_eq!(state.money, 3 + if money_success { 20 } else { 0 });
@@ -722,10 +836,13 @@ fn lucky_base_and_doubled_odds_consume_two_independent_rolls() {
 fn gold_round_card_effects_follow_round_joker_payouts_and_precede_interest() {
     let mut state = state_with(&[JokerKind::Golden]);
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::Gold, Edition::None, Seal::None),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::Gold, Edition::None, Seal::None),
+        ],
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(
         state.money, 14,
@@ -736,7 +853,10 @@ fn gold_round_card_effects_follow_round_joker_payouts_and_precede_interest() {
 #[test]
 fn ordinary_discard_never_pays_gold_or_blue_round_effects() {
     let mut state = state_with(&[]);
-    let mut hand = hand_of([card(Enhancement::Gold, Edition::Foil, Seal::Blue)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Gold, Edition::Foil, Seal::Blue)],
+    );
     state.discard_selected_cards(&mut hand, vec![0]).unwrap();
     assert_eq!(state.money, 0);
     assert!(state.consumables.is_empty());
@@ -748,10 +868,13 @@ fn blue_seal_generation_after_scoring_does_not_retroactively_activate_observator
     state.redeem_voucher(Vouchers::Telescope).unwrap();
     state.redeem_voucher(Vouchers::Observatory).unwrap();
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([
-        card(Enhancement::None, Edition::None, Seal::None),
-        card(Enhancement::None, Edition::None, Seal::Blue),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            card(Enhancement::None, Edition::None, Seal::None),
+            card(Enhancement::None, Edition::None, Seal::Blue),
+        ],
+    );
     assert_eq!(state.play_hand(&mut hand, vec![0]).unwrap().mult, 1.0);
     assert_eq!(
         state.consumables[0].consumable,
@@ -759,7 +882,11 @@ fn blue_seal_generation_after_scoring_does_not_retroactively_activate_observator
     );
     state.begin_blind_as(BlindKind::Big);
     state.blind.score_requirement = u64::MAX;
-    hand.add_card(card(Enhancement::None, Edition::None, Seal::None));
+    hand.push(
+        state
+            .deck
+            .register_card(card(Enhancement::None, Edition::None, Seal::None)),
+    );
     assert_eq!(state.play_hand(&mut hand, vec![1]).unwrap().mult, 1.5);
 }
 
@@ -776,7 +903,10 @@ fn purple_uses_showman_eligibility_and_exhausted_tarot_pool_fallback() {
                 }
             }
             state.rng = ChaCha12Rng::seed_from_u64(seed);
-            let mut hand = hand_of([card(Enhancement::None, Edition::None, Seal::Purple)]);
+            let mut hand = hand_of(
+                &mut state,
+                [card(Enhancement::None, Edition::None, Seal::Purple)],
+            );
             state.discard_selected_cards(&mut hand, vec![0]).unwrap();
             let generated = state.consumables.last().unwrap().consumable;
             if showman {
@@ -792,7 +922,10 @@ fn purple_uses_showman_eligibility_and_exhausted_tarot_pool_fallback() {
     for tarot in Tarot::ALL {
         state.add_consumable(Consumable::Tarot(tarot)).unwrap();
     }
-    let mut hand = hand_of([card(Enhancement::None, Edition::None, Seal::Purple)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::None, Edition::None, Seal::Purple)],
+    );
     state.discard_selected_cards(&mut hand, vec![0]).unwrap();
     assert_eq!(
         state.consumables.last().unwrap().consumable,
@@ -803,33 +936,58 @@ fn purple_uses_showman_eligibility_and_exhausted_tarot_pool_fallback() {
 #[test]
 fn glass_destruction_removes_the_physical_card_from_the_run() {
     let mut state = state_with(&[JokerKind::OopsAll6s, JokerKind::OopsAll6s]);
-    let mut hand = Hand::new();
+    let mut hand = Vec::new();
     state.deal_cards(&mut hand);
-    hand.cards_mut()[0].set_enhancement(Enhancement::Glass);
-    hand.cards_mut()[0].set_seal(Seal::Red);
+    state
+        .deck
+        .update_card(&mut hand[0], |card| {
+            card.set_enhancement(Enhancement::Glass);
+        })
+        .unwrap();
+    state
+        .deck
+        .update_card(&mut hand[0], |card| {
+            card.set_seal(Seal::Red);
+        })
+        .unwrap();
     state.blind.score_requirement = 1;
-    assert_eq!(usize::from(state.deck.size()) + hand.cards().len(), 52);
+    assert_eq!(
+        usize::from(state.deck.size()) + hand::resolve(&hand, &state.deck).len(),
+        52
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!(
-        usize::from(state.deck.size()) + hand.cards().len() + state.deck.discarded_cards().len(),
+        usize::from(state.deck.size())
+            + hand::resolve(&hand, &state.deck).len()
+            + state.discarded_cards(&hand).len(),
         51
     );
-    state.deck.reset_deck();
-    assert_eq!(usize::from(state.deck.size()) + hand.cards().len(), 51);
+    hand.clear();
+    state.deck.reset_draw_order();
+    assert_eq!(
+        usize::from(state.deck.size()) + hand::resolve(&hand, &state.deck).len(),
+        51
+    );
 }
 
 #[test]
 fn dna_copy_retains_blue_gold_and_scores_held_steel_red_during_same_hand() {
     let mut state = state_with(&[JokerKind::DNA]);
     state.blind.score_requirement = 1;
-    let mut hand = hand_of([card(Enhancement::Gold, Edition::None, Seal::Blue)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Gold, Edition::None, Seal::Blue)],
+    );
     state.play_hand(&mut hand, vec![0]).unwrap();
-    assert_eq!(hand.cards().len(), 1);
+    assert_eq!(hand::resolve(&hand, &state.deck).len(), 1);
     assert_eq!(state.money, 9);
     assert_eq!(state.consumables.len(), 1);
 
     let mut state = state_with(&[JokerKind::DNA]);
-    let mut hand = hand_of([card(Enhancement::Steel, Edition::None, Seal::Red)]);
+    let mut hand = hand_of(
+        &mut state,
+        [card(Enhancement::Steel, Edition::None, Seal::Red)],
+    );
     let score = state.play_hand(&mut hand, vec![0]).unwrap();
     assert_eq!((score.chips, score.mult), (25, 2.25));
 }
@@ -837,36 +995,39 @@ fn dna_copy_retains_blue_gold_and_scores_held_steel_red_during_same_hand() {
 #[test]
 fn wild_and_smeared_conditions_use_distinct_cards_for_flower_pot() {
     let mut state = state_with(&[JokerKind::FlowerPot, JokerKind::Splash, JokerKind::Smeared]);
-    let mut hand = hand_of([
-        Card::new(
-            Rank::Two,
-            Suit::Hearts,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Four,
-            Suit::Hearts,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Six,
-            Suit::Clubs,
-            Enhancement::None,
-            Edition::None,
-            Seal::None,
-        ),
-        Card::new(
-            Rank::Eight,
-            Suit::Hearts,
-            Enhancement::Wild,
-            Edition::None,
-            Seal::None,
-        ),
-    ]);
+    let mut hand = hand_of(
+        &mut state,
+        [
+            Card::new(
+                Rank::Two,
+                Suit::Hearts,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Four,
+                Suit::Hearts,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Six,
+                Suit::Clubs,
+                Enhancement::None,
+                Edition::None,
+                Seal::None,
+            ),
+            Card::new(
+                Rank::Eight,
+                Suit::Hearts,
+                Enhancement::Wild,
+                Edition::None,
+                Seal::None,
+            ),
+        ],
+    );
     assert_eq!(
         state.play_hand(&mut hand, vec![0, 1, 2, 3]).unwrap().mult,
         3.0
@@ -879,40 +1040,43 @@ fn flower_pot_counts_debuffed_printed_suits_but_not_debuffed_wilds() {
         let mut state = state_with(&[JokerKind::FlowerPot, JokerKind::Splash]);
         state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
         state.blind.score_requirement = u64::MAX;
-        let mut hand = hand_of([
-            Card::new(
-                Rank::King,
-                Suit::Hearts,
-                if wild {
-                    Enhancement::Wild
-                } else {
-                    Enhancement::None
-                },
-                Edition::None,
-                Seal::None,
-            ),
-            Card::new(
-                Rank::Two,
-                Suit::Diamonds,
-                Enhancement::None,
-                Edition::None,
-                Seal::None,
-            ),
-            Card::new(
-                Rank::Four,
-                Suit::Clubs,
-                Enhancement::None,
-                Edition::None,
-                Seal::None,
-            ),
-            Card::new(
-                Rank::Six,
-                Suit::Spades,
-                Enhancement::None,
-                Edition::None,
-                Seal::None,
-            ),
-        ]);
+        let mut hand = hand_of(
+            &mut state,
+            [
+                Card::new(
+                    Rank::King,
+                    Suit::Hearts,
+                    if wild {
+                        Enhancement::Wild
+                    } else {
+                        Enhancement::None
+                    },
+                    Edition::None,
+                    Seal::None,
+                ),
+                Card::new(
+                    Rank::Two,
+                    Suit::Diamonds,
+                    Enhancement::None,
+                    Edition::None,
+                    Seal::None,
+                ),
+                Card::new(
+                    Rank::Four,
+                    Suit::Clubs,
+                    Enhancement::None,
+                    Edition::None,
+                    Seal::None,
+                ),
+                Card::new(
+                    Rank::Six,
+                    Suit::Spades,
+                    Enhancement::None,
+                    Edition::None,
+                    Seal::None,
+                ),
+            ],
+        );
         let score = state.play_hand(&mut hand, vec![0, 1, 2, 3]).unwrap();
         assert_eq!(score.mult, if wild { 1.0 } else { 3.0 });
     }

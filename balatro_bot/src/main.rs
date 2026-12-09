@@ -17,12 +17,11 @@ fn main() {
     println!("{}", seed);
     let mut deck = Deck::new(Decks::Red, &mut rng);
 
-    let mut hand = Hand::new();
-    deck.deal_cards(&mut hand, 8);
+    let hand = deck.draw_cards(8);
 
     let mut possible_hands: Vec<[u16; 5]> = Vec::new();
     generate_possible_hands(&mut possible_hands, &hand);
     println!("Number of hands: {}", possible_hands.len());
-    let (best_hand, highest_score) = highest_scoring_hand(possible_hands);
-    println!("Highest score is: {}", highest_score);
+    // let (best_hand, highest_score) = highest_scoring_hand(possible_hands);
+    // println!("Highest score is: {}", highest_score);
 }

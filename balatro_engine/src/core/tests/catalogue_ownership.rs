@@ -13,14 +13,18 @@ fn state(kinds: &[JokerKind]) -> GameState {
     }
     s
 }
-fn deal(s: &mut GameState) -> Hand {
-    let mut h = Hand::new();
+fn deal(s: &mut GameState) -> Vec<HandCard> {
+    let mut h = Vec::new();
     s.deal_cards(&mut h);
-    h.cards_mut()[0].set_rank(Rank::Two);
+    s.deck
+        .update_card(&mut h[0], |card| {
+            card.set_rank(Rank::Two);
+        })
+        .unwrap();
     h
 }
-fn owned(s: &GameState, h: &Hand) -> usize {
-    s.deck.cards().len() + s.deck.discarded_cards().len() + h.cards().len()
+fn owned(s: &GameState, h: &[HandCard]) -> usize {
+    s.deck.cards().len() + s.discarded_cards(&h).len() + hand::resolve(&h, &s.deck).len()
 }
 
 #[test]
@@ -29,13 +33,28 @@ fn de01_steel_joker_counts_owned_cards_in_all_zones_and_destruction() {
         let mut s = state(&[JokerKind::Steel]);
         let mut h = deal(&mut s);
         s.deck
-            .card_mut(0)
-            .unwrap()
-            .set_enhancement(Enhancement::Steel);
-        h.cards_mut()[7].set_enhancement(Enhancement::Steel);
-        let mut discarded = s.deck.remove_card_at(1).unwrap();
-        discarded.set_enhancement(Enhancement::Steel);
-        s.deck.discard_card(discarded);
+            .update_card(
+                &mut HandCard {
+                    information: 0,
+                    slot: s.deck.draw_order()[0],
+                },
+                |card| {
+                    card.set_enhancement(Enhancement::Steel);
+                },
+            )
+            .unwrap();
+        s.deck
+            .update_card(&mut h[7], |card| {
+                card.set_enhancement(Enhancement::Steel);
+            })
+            .unwrap();
+        let mut discarded = s.deck.take_draw_card(1).unwrap();
+        s.deck
+            .update_card(&mut discarded, |card| {
+                card.set_enhancement(Enhancement::Steel);
+            })
+            .unwrap();
+
         if destroy {
             s.add_consumable(Consumable::Tarot(Tarot::HangedMan))
                 .unwrap();
@@ -61,15 +80,19 @@ fn de02_marble_stone_card_keeps_its_stone_joker_contribution_after_moving_zones(
     let index = s
         .deck
         .cards()
-        .iter()
+        .into_iter()
         .position(|c| c.enhancement() == Enhancement::Stone as u16)
         .unwrap();
-    let stone = s.deck.remove_card_at(index).unwrap();
-    let mut h = Hand::new();
-    h.add_card(stone);
-    let mut plain = s.deck.remove_card_at(0).unwrap();
-    plain.set_rank(Rank::Two);
-    h.add_card(plain);
+    let stone = s.deck.take_draw_card(index).unwrap();
+    let mut h = Vec::new();
+    h.push(stone);
+    let mut plain = s.deck.take_draw_card(0).unwrap();
+    s.deck
+        .update_card(&mut plain, |card| {
+            card.set_rank(Rank::Two);
+        })
+        .unwrap();
+    h.push(plain);
     s.discard_selected_cards(&mut h, vec![0]).unwrap();
     assert_eq!(owned(&s, &h), 53);
     assert_eq!(s.play_hand(&mut h, vec![0]).unwrap().chips, 32);
@@ -101,24 +124,57 @@ fn de04_cloud_nine_settles_all_owned_zones_and_excludes_destroyed_nines() {
     for destroy in [false, true] {
         let mut s = state(&[JokerKind::Cloud9]);
         let mut h = deal(&mut s);
-        for card in s.deck.cards().iter().chain(h.cards()) {
+        for card in s
+            .deck
+            .cards()
+            .into_iter()
+            .chain(hand::resolve(&h, &s.deck).iter())
+        {
             assert_eq!(card.enhancement(), Enhancement::None as u16);
         }
         for i in 0..usize::from(s.deck.size()) {
-            if s.deck.card(i).unwrap().rank() == Rank::Nine as u16 {
-                s.deck.card_mut(i).unwrap().set_rank(Rank::Three);
+            if s.deck.card(s.deck.draw_order()[i]).unwrap().rank() == Rank::Nine as u16 {
+                s.deck
+                    .update_card(
+                        &mut HandCard {
+                            information: 0,
+                            slot: s.deck.draw_order()[i],
+                        },
+                        |card| {
+                            card.set_rank(Rank::Three);
+                        },
+                    )
+                    .unwrap();
             }
         }
-        for card in h.cards_mut() {
+        hand::update_all(&mut h, &mut s.deck, |card| {
             if card.rank() == Rank::Nine as u16 {
                 card.set_rank(Rank::Three);
             }
-        }
-        s.deck.card_mut(0).unwrap().set_rank(Rank::Nine);
-        h.cards_mut()[7].set_rank(Rank::Nine);
-        let mut discarded = s.deck.remove_card_at(1).unwrap();
-        discarded.set_rank(Rank::Nine);
-        s.deck.discard_card(discarded);
+        });
+        s.deck
+            .update_card(
+                &mut HandCard {
+                    information: 0,
+                    slot: s.deck.draw_order()[0],
+                },
+                |card| {
+                    card.set_rank(Rank::Nine);
+                },
+            )
+            .unwrap();
+        s.deck
+            .update_card(&mut h[7], |card| {
+                card.set_rank(Rank::Nine);
+            })
+            .unwrap();
+        let mut discarded = s.deck.take_draw_card(1).unwrap();
+        s.deck
+            .update_card(&mut discarded, |card| {
+                card.set_rank(Rank::Nine);
+            })
+            .unwrap();
+
         if destroy {
             s.add_consumable(Consumable::Tarot(Tarot::HangedMan))
                 .unwrap();
@@ -144,20 +200,47 @@ fn de05_drivers_license_counts_enhancements_in_all_owned_zones_only() {
         let mut h = deal(&mut s);
         for i in 0..8 {
             s.deck
-                .card_mut(i)
-                .unwrap()
-                .set_enhancement(Enhancement::Bonus);
+                .update_card(
+                    &mut HandCard {
+                        information: 0,
+                        slot: s.deck.draw_order()[i],
+                    },
+                    |card| {
+                        card.set_enhancement(Enhancement::Bonus);
+                    },
+                )
+                .unwrap();
         }
         for i in 1..8 {
-            h.cards_mut()[i].set_enhancement(Enhancement::Bonus);
+            s.deck
+                .update_card(&mut h[i], |card| {
+                    card.set_enhancement(Enhancement::Bonus);
+                })
+                .unwrap();
         }
-        let mut discarded = s.deck.remove_card_at(8).unwrap();
-        discarded.set_enhancement(Enhancement::Bonus);
-        s.deck.discard_card(discarded);
+        let mut discarded = s.deck.take_draw_card(8).unwrap();
+        s.deck
+            .update_card(&mut discarded, |card| {
+                card.set_enhancement(Enhancement::Bonus);
+            })
+            .unwrap();
+
         if stripped {
-            h.cards_mut()[1].set_enhancement(Enhancement::None);
-            h.cards_mut()[1].set_edition(Edition::Foil);
-            h.cards_mut()[1].set_seal(Seal::Gold);
+            s.deck
+                .update_card(&mut h[1], |card| {
+                    card.set_enhancement(Enhancement::None);
+                })
+                .unwrap();
+            s.deck
+                .update_card(&mut h[1], |card| {
+                    card.set_edition(Edition::Foil);
+                })
+                .unwrap();
+            s.deck
+                .update_card(&mut h[1], |card| {
+                    card.set_seal(Seal::Gold);
+                })
+                .unwrap();
         }
         assert_eq!(owned(&s, &h), 52);
         assert_eq!(
@@ -171,37 +254,37 @@ fn de05_drivers_license_counts_enhancements_in_all_owned_zones_only() {
 fn li01_card_sharp_remembers_nonconsecutive_hands_and_resets_next_blind() {
     let mut s = state(&[JokerKind::CardSharp]);
     for (pair, expected) in [(true, 2.0), (false, 1.0), (true, 6.0)] {
-        let mut h = Hand::new();
-        h.add_card(Card::new(
+        let mut h = Vec::new();
+        h.push(s.deck.register_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
         if pair {
-            h.add_card(Card::new(
+            h.push(s.deck.register_card(Card::new(
                 Rank::Two,
                 Suit::Hearts,
                 Enhancement::None,
                 Edition::None,
                 Seal::None,
-            ));
+            )));
         }
-        let positions = (0..h.hand_size()).collect();
+        let positions = (0..h.len()).collect();
         assert_eq!(s.play_hand(&mut h, positions).unwrap().mult, expected);
     }
     s.begin_blind_as(BlindKind::Big);
     s.blind.score_requirement = u64::MAX;
-    let mut h = Hand::new();
+    let mut h = Vec::new();
     for suit in [Suit::Clubs, Suit::Hearts] {
-        h.add_card(Card::new(
+        h.push(s.deck.register_card(Card::new(
             Rank::Two,
             suit,
             Enhancement::None,
             Edition::None,
             Seal::None,
-        ));
+        )));
     }
     assert_eq!(s.play_hand(&mut h, vec![0, 1]).unwrap().mult, 2.0);
 }
@@ -267,19 +350,19 @@ fn ge04_trading_card_does_not_pay_for_multiple_or_later_discards() {
 #[test]
 fn ge05_planet_usage_grows_constellation_per_use_and_satellite_per_unique_planet() {
     let mut s = state(&[JokerKind::Constellation, JokerKind::Satellite]);
-    let mut h = Hand::new();
+    let mut h = Vec::new();
     for planet in [Planet::Pluto, Planet::Pluto, Planet::Mercury] {
         s.add_consumable(Consumable::Planet(planet)).unwrap();
         s.use_consumable(0, &mut h, ConsumableTarget::default())
             .unwrap();
     }
-    h.add_card(Card::new(
+    h.push(s.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     let score = s.play_hand(&mut h, vec![0]).unwrap();
     assert!(
         (score.mult - 3.9).abs() < 0.0001,
@@ -313,18 +396,18 @@ fn ge05_black_hole_generation_purchase_and_sale_do_not_count_as_planet_use() {
     );
     s.add_consumable(Consumable::Spectral(Spectral::BlackHole))
         .unwrap();
-    let mut h = Hand::new();
+    let mut h = Vec::new();
     s.use_consumable(1, &mut h, ConsumableTarget::default())
         .unwrap();
     assert_eq!(s.counters.planet_cards_used, 0);
     assert_eq!(s.counters.used_planets, 0);
-    h.add_card(Card::new(
+    h.push(s.deck.register_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
-    ));
+    )));
     assert_eq!(
         s.play_hand(&mut h, vec![0]).unwrap().mult,
         2.0,
@@ -380,7 +463,7 @@ fn li07_burglar_leaves_no_delayed_gratification_payout() {
     s.begin_blind_as(BlindKind::Small);
     assert_eq!(s.blind.discards_remaining, 0);
     s.blind.chips_scored = s.blind.score_requirement;
-    let payout = s.finish_blind(&Hand::new()).unwrap();
+    let payout = s.finish_blind(&Vec::new()).unwrap();
     assert_eq!(
         s.money,
         i16::from(payout.blind_reward) + payout.hand_money + payout.interest
@@ -391,7 +474,11 @@ fn li07_burglar_leaves_no_delayed_gratification_payout() {
 fn steel_joker_counts_played_steel_without_applying_the_held_card_multiplier() {
     let mut s = state(&[JokerKind::Steel]);
     let mut h = deal(&mut s);
-    h.cards_mut()[0].set_enhancement(Enhancement::Steel);
+    s.deck
+        .update_card(&mut h[0], |card| {
+            card.set_enhancement(Enhancement::Steel);
+        })
+        .unwrap();
     let score = s.play_hand(&mut h, vec![0]).unwrap();
     assert!((score.mult - 1.2).abs() < 0.0001);
     assert_eq!(owned(&s, &h), 52);
@@ -410,8 +497,8 @@ fn debuffed_trading_card_does_not_pay_or_destroy_the_single_discard() {
 fn hook_does_not_use_the_first_discard_for_burnt_or_trading_card() {
     let mut s = state(&[JokerKind::BurntJoker, JokerKind::TradingCard]);
     s.begin_blind_as(BlindKind::Boss(BossBlinds::Hook));
-    let mut h = Hand::new();
-    h.add_card(s.deck.remove_card_at(0).unwrap());
+    let mut h = Vec::new();
+    h.push(s.deck.take_draw_card(0).unwrap());
     s.apply_hook_discard(&mut h);
     assert_eq!(s.money, 0);
     assert_eq!(owned(&s, &h), 52);
@@ -425,7 +512,11 @@ fn hook_does_not_use_the_first_discard_for_burnt_or_trading_card() {
         }
     );
     s.deal_cards(&mut h);
-    h.cards_mut()[0].set_rank(Rank::Two);
+    s.deck
+        .update_card(&mut h[0], |card| {
+            card.set_rank(Rank::Two);
+        })
+        .unwrap();
     s.discard_selected_cards(&mut h, vec![0]).unwrap();
     assert_eq!((s.money, owned(&s, &h)), (3, 51));
     assert_eq!(

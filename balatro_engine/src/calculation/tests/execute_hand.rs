@@ -4,7 +4,7 @@ use crate::core::blind::{ScoringCard, ScoringData};
 use crate::core::card::Card;
 use crate::core::enums::{Edition, Enhancement, PokerHand, Rank, Seal, Suit};
 use crate::core::game::GameState;
-use crate::core::hand::Hand;
+use crate::core::hand::HandCard;
 use crate::core::joker::Joker;
 use crate::core::joker_types::{JokerEdition, JokerKind};
 
@@ -12,10 +12,10 @@ fn card(rank: Rank, suit: Suit) -> Card {
     Card::new(rank, suit, Enhancement::None, Edition::None, Seal::None)
 }
 
-fn hand_from_cards(cards: &[Card]) -> Hand {
-    let mut hand = Hand::new();
+fn hand_from_cards(state: &mut GameState, cards: &[Card]) -> Vec<HandCard> {
+    let mut hand = Vec::new();
     for card in cards {
-        hand.add_card(card.clone());
+        hand.push(state.deck.register_card(card.clone()));
     }
     hand
 }
@@ -41,15 +41,18 @@ fn played_card_retriggers_repeat_card_scoring() {
         }],
         ..ScoringData::default()
     };
-    let result = execute_hand(
-        &mut state,
-        &mut [card.clone()],
-        &mut Hand::new(),
-        &[0],
-        PokerHand::HighCard,
-        scoring_data,
-        false,
-    );
+    let result = {
+        let mut fixture_1 = vec![state.deck.register_card(card.clone())];
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut Vec::new(),
+            &[0],
+            PokerHand::HighCard,
+            scoring_data,
+            false,
+        )
+    };
 
     assert_eq!(result.chips, 38);
     assert_eq!(result.mult, 1.0);
@@ -89,15 +92,19 @@ fn mime_retriggers_all_held_scoring_jokers() {
         }],
         ..ScoringData::default()
     };
-    let result = execute_hand(
-        &mut state,
-        &mut [played.clone()],
-        &mut hand_from_cards(std::slice::from_ref(&held)),
-        &[0],
-        PokerHand::HighCard,
-        scoring_data,
-        false,
-    );
+    let result = {
+        let mut fixture_1 = vec![state.deck.register_card(played.clone())];
+        let mut fixture_2 = hand_from_cards(&mut state, std::slice::from_ref(&held));
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut fixture_2,
+            &[0],
+            PokerHand::HighCard,
+            scoring_data,
+            false,
+        )
+    };
 
     assert_eq!(result.chips, 16);
     assert_eq!(result.mult, 27.0);
@@ -133,15 +140,19 @@ fn steel_is_the_only_held_card_score_without_joker_intervention() {
         ..ScoringData::default()
     };
 
-    let result = execute_hand(
-        &mut state,
-        &mut [played.clone()],
-        &mut hand_from_cards(std::slice::from_ref(&held)),
-        &[0],
-        PokerHand::HighCard,
-        scoring_data,
-        false,
-    );
+    let result = {
+        let mut fixture_1 = vec![state.deck.register_card(played.clone())];
+        let mut fixture_2 = hand_from_cards(&mut state, std::slice::from_ref(&held));
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut fixture_2,
+            &[0],
+            PokerHand::HighCard,
+            scoring_data,
+            false,
+        )
+    };
 
     assert_eq!(result.chips, 16);
     assert_eq!(result.mult, 1.5);
@@ -167,15 +178,18 @@ fn after_hand_scoring_jokers_apply_after_held_cards() {
         }],
         ..ScoringData::default()
     };
-    let result = execute_hand(
-        &mut state,
-        &mut [played.clone()],
-        &mut Hand::new(),
-        &[0],
-        PokerHand::HighCard,
-        scoring_data,
-        false,
-    );
+    let result = {
+        let mut fixture_1 = vec![state.deck.register_card(played.clone())];
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut Vec::new(),
+            &[0],
+            PokerHand::HighCard,
+            scoring_data,
+            false,
+        )
+    };
 
     assert_eq!(result.chips, 16);
     assert_eq!(result.mult, 3.0);
@@ -203,15 +217,18 @@ fn joker_editions_are_applied_in_the_after_hand_phase() {
         }],
         ..ScoringData::default()
     };
-    let result = execute_hand(
-        &mut state,
-        &mut [played.clone()],
-        &mut Hand::new(),
-        &[0],
-        PokerHand::HighCard,
-        scoring_data,
-        false,
-    );
+    let result = {
+        let mut fixture_1 = vec![state.deck.register_card(played.clone())];
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut Vec::new(),
+            &[0],
+            PokerHand::HighCard,
+            scoring_data,
+            false,
+        )
+    };
 
     assert_eq!(result.chips, 25);
     assert_eq!(result.mult, 1.5);
@@ -259,15 +276,18 @@ fn copy_jokers_delegate_without_replacing_their_collection_entries() {
         .collect::<Vec<_>>();
     let hand_indices = vec![0];
 
-    execute_hand(
-        &mut state,
-        &mut [played.clone()],
-        &mut Hand::new(),
-        &hand_indices,
-        hand_type,
-        scoring_data,
-        false,
-    );
+    {
+        let mut fixture_1 = vec![state.deck.register_card(played.clone())];
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut Vec::new(),
+            &hand_indices,
+            hand_type,
+            scoring_data,
+            false,
+        )
+    };
 
     let after = state
         .jokers
@@ -316,15 +336,23 @@ fn score_scenario(played: &[Card], held: &[Card], jokers: &[Joker]) -> f32 {
         state.jokers.add(joker.clone());
     }
     let hand_indices = (0..played.len()).collect::<Vec<_>>();
-    execute_hand(
-        &mut state,
-        &mut played.to_vec(),
-        &mut hand_from_cards(held),
-        &hand_indices,
-        hand_type,
-        scoring_data,
-        false,
-    )
+    {
+        let mut fixture_1 = played
+            .iter()
+            .cloned()
+            .map(|card| state.deck.register_card(card))
+            .collect::<Vec<_>>();
+        let mut fixture_2 = hand_from_cards(&mut state, held);
+        execute_hand(
+            &mut state,
+            &mut fixture_1,
+            &mut fixture_2,
+            &hand_indices,
+            hand_type,
+            scoring_data,
+            false,
+        )
+    }
     .score
 }
 

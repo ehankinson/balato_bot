@@ -124,8 +124,8 @@ fn todo_pays_four_before_bootstraps_scores_in_both_joker_orders() {
             state.jokers.add(bootstraps);
             state.jokers.add(todo);
         }
-        let mut hand = crate::core::hand::Hand::new();
-        hand.add_card(card(Rank::Two, Enhancement::None));
+        let mut hand = Vec::new();
+        hand.push(state.deck.register_card(card(Rank::Two, Enhancement::None)));
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         outcomes.push((state.money, result.mult));
     }
@@ -635,7 +635,7 @@ fn round_lifecycle_updates_apply_their_boundaries_in_place() {
     );
     // Bean's remaining bonus belongs to its owned state, not a permanent
     // adjustment to the deck's base hand size.
-    assert_eq!(state.deck.hand_size(), 8);
+    assert_eq!(state.hand_size, 8);
     assert_eq!(turtle_bean.hand_size_modifier(), 4);
     assert_eq!(
         turtle_bean
@@ -1092,8 +1092,8 @@ fn independent_todo_pays_four_before_bootstraps_in_both_orders() {
             state.jokers.add(bootstraps);
             state.jokers.add(todo);
         }
-        let mut hand = crate::core::hand::Hand::new();
-        hand.add_card(card(Rank::Two, Enhancement::None));
+        let mut hand = Vec::new();
+        hand.push(state.deck.register_card(card(Rank::Two, Enhancement::None)));
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         outcomes.push((state.money, result.mult));
     }
