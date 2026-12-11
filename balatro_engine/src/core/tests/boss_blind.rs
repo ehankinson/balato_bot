@@ -536,6 +536,120 @@ fn burglar_can_add_hands_to_needle() {
 }
 
 #[test]
+fn pillar_debuffed_clubs_still_form_a_flush_without_contributing_card_chips() {
+    for (debuffed_count, expected_chips) in [(0, 65), (2, 59), (5, 35)] {
+        let mut state = GameState::new(1101);
+        state.begin_blind_as(BlindKind::Boss(BossBlinds::Pillar));
+        let mut hand = hand_of(
+            [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten]
+                .map(|rank| card(rank, Suit::Clubs)),
+        );
+        for card in hand.cards_mut().iter_mut().take(debuffed_count) {
+            card.mark_played(state.counters.ante);
+        }
+
+        let score = state.play_hand(&mut hand, vec![0, 1, 2, 3, 4]).unwrap();
+
+        assert_eq!(score.hand, PokerHand::Flush);
+        assert_eq!(score.scoring_data.scoring_played_cards.len(), 5);
+        assert_eq!((score.chips, score.mult), (expected_chips, 4.0));
+        assert_eq!(score.score, expected_chips as f32 * 4.0);
+        assert_eq!(
+            state
+                .deck
+                .discarded_cards()
+                .iter()
+                .filter(|card| card.is_debuffed())
+                .count(),
+            debuffed_count
+        );
+    }
+}
+
+#[test]
+fn pillar_suppresses_card_effects_but_keeps_flush_jokers_active() {
+    for (debuffed_count, expected_chips, expected_mult) in [(2, 139, 23.0), (5, 115, 14.0)] {
+        let mut state = GameState::new(1102);
+        for kind in [JokerKind::Gluttonous, JokerKind::Crafty, JokerKind::Droll] {
+            state.jokers.add(Joker::create_joker(kind));
+        }
+        state.begin_blind_as(BlindKind::Boss(BossBlinds::Pillar));
+        state.blind.score_requirement = u64::MAX;
+        let mut hand = hand_of(
+            [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten]
+                .map(|rank| card(rank, Suit::Clubs)),
+        );
+        for card in hand.cards_mut().iter_mut().take(debuffed_count) {
+            card.mark_played(state.counters.ante);
+            card.set_enhancement(Enhancement::Glass);
+            card.set_edition(Edition::Polychrome);
+            card.set_seal(Seal::Red);
+        }
+
+        let score = state.play_hand(&mut hand, vec![0, 1, 2, 3, 4]).unwrap();
+
+        assert_eq!(score.hand, PokerHand::Flush);
+        // Crafty adds 80 Chips and Droll adds 10 Mult for the Flush. Only
+        // non-debuffed Clubs activate Gluttonous; debuffed modifiers do nothing.
+        assert_eq!((score.chips, score.mult), (expected_chips, expected_mult));
+        assert_eq!(score.score, expected_chips as f32 * expected_mult);
+    }
+}
+
+#[test]
+fn all_clubs_debuffed_by_the_club_still_score_the_flush_base() {
+    let mut state = GameState::new(1103);
+    state.begin_blind_as(BlindKind::Boss(BossBlinds::Club));
+    let mut hand = hand_of(
+        [Rank::Two, Rank::Four, Rank::Six, Rank::Eight, Rank::Ten]
+            .map(|rank| card(rank, Suit::Clubs)),
+    );
+    let score = state.play_hand(&mut hand, vec![0, 1, 2, 3, 4]).unwrap();
+    assert_eq!(score.hand, PokerHand::Flush);
+    assert_eq!((score.chips, score.mult, score.score), (35, 4.0, 140.0));
+    assert!(state.deck.discarded_cards().iter().all(Card::is_debuffed));
+}
+
+#[test]
+fn pillar_debuffed_ranks_still_form_pairs_and_straights() {
+    for (ranks, selected, expected_hand, expected_chips, expected_mult) in [
+        (
+            vec![Rank::Two, Rank::Two, Rank::King],
+            vec![0, 1, 2],
+            PokerHand::Pair,
+            10,
+            2.0,
+        ),
+        (
+            vec![Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six],
+            vec![0, 1, 2, 3, 4],
+            PokerHand::Straight,
+            45,
+            4.0,
+        ),
+    ] {
+        let mut state = GameState::new(1104);
+        state.begin_blind_as(BlindKind::Boss(BossBlinds::Pillar));
+        let mut hand = hand_of(ranks.into_iter().enumerate().map(|(index, rank)| {
+            card(
+                rank,
+                if index % 2 == 0 {
+                    Suit::Clubs
+                } else {
+                    Suit::Hearts
+                },
+            )
+        }));
+        for card in hand.cards_mut().iter_mut().take(2) {
+            card.mark_played(state.counters.ante);
+        }
+        let score = state.play_hand(&mut hand, selected).unwrap();
+        assert_eq!(score.hand, expected_hand);
+        assert_eq!((score.chips, score.mult), (expected_chips, expected_mult));
+    }
+}
+
+#[test]
 fn pillar_tracks_occurrences_through_property_changes_and_keeps_small_blind_history() {
     let mut state = GameState::new(405);
     state.begin_blind_as(BlindKind::Small);

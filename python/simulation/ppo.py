@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import torch
 
 from simulation.decoder import evaluate_actions
+from simulation.agent import ROLES, decision_owner
 
 
 @dataclass(frozen=True)
@@ -11,6 +12,8 @@ class PPOUpdateMetrics:
     value_loss: float
     entropy: float
     update_count: int
+    shop_update_count: int = 0
+    blind_update_count: int = 0
 
 
 def compute_gae(episodes, gamma, gae_lambda):
@@ -46,9 +49,36 @@ def compute_gae(episodes, gamma, gae_lambda):
 
 
 def update_policy(model, optimizer, episodes, config):
+    # Returns cross policy boundaries: purchases receive later blind rewards.
     transitions, returns, advantages = compute_gae(
         episodes, config.gamma, config.gae_lambda
     )
+    totals = torch.zeros(3)
+    counts = {}
+    for role in ROLES:
+        slots = [
+            i for i, transition in enumerate(transitions)
+            if decision_owner(transition.observation) == role
+        ]
+        if not slots:
+            counts[role] = 0
+            continue
+        metrics = update_specialist(
+            model.policies[role], optimizer[role],
+            [transitions[i] for i in slots], returns[slots], advantages[slots], config,
+        )
+        counts[role] = metrics.update_count
+        totals += torch.tensor([
+            metrics.policy_loss, metrics.value_loss, metrics.entropy
+        ]) * metrics.update_count
+    updates = sum(counts.values())
+    return PPOUpdateMetrics(
+        *(totals / updates).tolist(), updates, counts["shop"], counts["blind"]
+    )
+
+
+def update_specialist(model, optimizer, transitions, returns, advantages, config):
+    """Optimize one policy against its part of the already-computed team targets."""
     device = next(model.parameters()).device
     returns, advantages = returns.to(device), advantages.to(device)
     old_logs = torch.tensor(

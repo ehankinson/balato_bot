@@ -1,5 +1,4 @@
 import pytest
-
 from simulation.policy import ModelConfig
 from simulation.training_benchmark import run_benchmark
 
@@ -25,7 +24,12 @@ def test_benchmark_reports_frozen_workload_and_expected_update_counts():
         report["ppo_update_counts"] == [report["expected_ppo_updates_per_repeat"]] * 2
     )
     assert sum(report["action_kind_counts"].values()) == report["transition_count"]
-    assert report["model_config"] == {"width": 8, "heads": 2, "depth": 1}
+    assert report["model_config"] == {
+        "width": 8,
+        "heads": 2,
+        "depth": 1,
+        "use_hand_head": False,
+    }
     assert report["torch_threads"] == 1
     assert report["device"] == "cpu"
 
@@ -65,5 +69,7 @@ def test_profile_is_separate_and_explicitly_labeled():
         profile=True,
     )
     assert "profile" in report
-    assert "evaluate_actions" in report["profile"]
+    # The report contains only the 30 slowest calls. Individual subcalls can
+    # fall outside that timing-dependent cutoff; the profiled entry point cannot.
+    assert "update_policy" in report["profile"]
     assert "not comparable" in report["profile_note"]

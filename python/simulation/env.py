@@ -6,9 +6,16 @@ from time import perf_counter
 import numpy as np
 
 import balatro_engine as engine
+from simulation.decoder import Command, pack_commands
 from simulation.encoder import unbatch_observations
 from simulation.policy_actions import REORDER_COLLECTIONS, policy_observation
-from simulation.reward import RewardConfig, transition_reward
+from simulation.reward import (
+    RewardConfig,
+    cleared_blind_kind,
+    needs_strong_hand_feedback,
+    needs_winning_hand_feedback,
+    transition_reward,
+)
 
 
 @dataclass(frozen=True)
@@ -22,10 +29,22 @@ class StepResult:
     completed_blind_score: int | None
     completed_blind_target: int | None
     error: str | None = None
+    winning_hand_available: bool = False
+    strong_hand_available: bool = False
 
 
 class EpisodeState:
-    def __init__(self, horizon, rejection_limit, rewards, *, stop_at_ante_eight=True):
+    def __init__(
+        self,
+        horizon,
+        rejection_limit,
+        rewards,
+        *,
+        stop_after_ante=1,
+        small_blind_only=False,
+    ):
+        if type(stop_after_ante) is not int or stop_after_ante < 0:
+            raise ValueError("stop_after_ante must be a non-negative integer")
         if horizon <= 0 or rejection_limit <= 0:
             raise ValueError("horizon and rejection limit must be positive")
         self.horizon, self.rejection_limit, self.rewards = (
@@ -34,7 +53,8 @@ class EpisodeState:
             rewards,
         )
         self.done = False
-        self.stop_at_ante_eight = stop_at_ante_eight
+        self.stop_after_ante = stop_after_ante
+        self.small_blind_only = small_blind_only
         self.accepted_commands = self.consecutive_rejections = 0
         self.observation = None
         self.reordered = set()
@@ -46,7 +66,16 @@ class EpisodeState:
         self.accepted_commands = self.consecutive_rejections = 0
 
     def finish(
-        self, observation, accepted, error, command_kind, blind_score, blind_target
+        self,
+        observation,
+        accepted,
+        error,
+        command_kind,
+        blind_score,
+        blind_target,
+        *,
+        winning_hand_available=False,
+        strong_hand_available=False,
     ):
         before = self.observation
         if accepted:
@@ -61,8 +90,15 @@ class EpisodeState:
         observation = policy_observation(observation, self.reordered)
         self.observation = observation
         lost = bool(observation["run.flags"][0])
-        won = self.stop_at_ante_eight and bool(observation["run.flags"][1])
-        # Ante eight is optionally terminal; Rust itself remains endless.
+        cleared = cleared_blind_kind(before, observation, accepted)
+        if self.small_blind_only:
+            won = cleared == 0
+        else:
+            won = self.stop_after_ante > 0 and (
+                (cleared == 2 and int(before["run.counts"][0]) >= self.stop_after_ante)
+                or (self.stop_after_ante == 8 and bool(observation["run.flags"][1]))
+            )
+        # Completing the curriculum objective is terminal, with no bootstrap.
         terminated = lost or won
         if lost:
             reason = "loss"
@@ -85,7 +121,15 @@ class EpisodeState:
         )
         return StepResult(
             observation,
-            transition_reward(before, observation, accepted, self.rewards),
+            transition_reward(
+                before,
+                observation,
+                accepted,
+                self.rewards,
+                command_kind=command_kind,
+                winning_hand_available=winning_hand_available,
+                strong_hand_available=strong_hand_available,
+            ),
             accepted,
             terminated,
             truncated,
@@ -93,6 +137,8 @@ class EpisodeState:
             int(blind_score) if completed else None,
             int(blind_target) if completed else None,
             error,
+            winning_hand_available,
+            strong_hand_available,
         )
 
 
@@ -105,13 +151,37 @@ class GameEnv:
         stake=engine.Stake.White,
         rewards=None,
         *,
-        stop_at_ante_eight=True,
+        stop_after_ante=1,
+        small_blind_only=False,
+        boss_dataset=None,
+        boss_abilities=False,
+        boss_split="train",
     ):
+        if boss_dataset and small_blind_only:
+            raise ValueError("boss and Small Blind curricula are mutually exclusive")
+        if boss_abilities and not boss_dataset:
+            raise ValueError("boss_abilities requires a boss dataset")
+        self.boss_dataset = None
+        self.boss_abilities = boss_abilities
+        self.boss_split = boss_split
+        if boss_dataset:
+            from simulation.boss_curriculum import load_boss_dataset
+
+            if (
+                deck != engine.Deck.Red
+                or stake != engine.Stake.White
+                or stop_after_ante != 1
+            ):
+                raise ValueError(
+                    "boss curriculum requires Red/White and stop_after_ante=1"
+                )
+            self.boss_dataset = load_boss_dataset(boss_dataset)
         self.state = EpisodeState(
             horizon,
             max_consecutive_rejections,
             rewards if rewards is not None else RewardConfig(),
-            stop_at_ante_eight=stop_at_ante_eight,
+            stop_after_ante=stop_after_ante,
+            small_blind_only=small_blind_only,
         )
         self.deck, self.stake = deck, stake
         self.game = None
@@ -129,13 +199,34 @@ class GameEnv:
         return self.state.accepted_commands
 
     def reset(self, seed):
-        self.game = engine.new(seed, deck=self.deck, stake=self.stake)
+        self.game = (
+            self.boss_dataset.game(seed, self.boss_split, self.boss_abilities)
+            if self.boss_dataset
+            else engine.new(seed, deck=self.deck, stake=self.stake)
+        )
+        if self.state.small_blind_only:
+            Command(0, source=0).apply(self.game)
         self.state.reset(self.game.observe())
         return self.observation
 
     def step(self, command):
         if self.game is None or self.done:
             raise RuntimeError("reset the environment before stepping")
+        winning_hand_available = (
+            self.game.has_certain_winning_hand()
+            if (self.boss_dataset or command.kind == 3)
+            and needs_winning_hand_feedback(self.state.rewards, command.kind)
+            and self.observation["run.cat"][0] == 1
+            else False
+        )
+        strong_hand_available = (
+            self.game.has_certain_strong_hand()
+            if not winning_hand_available
+            and needs_strong_hand_feedback(
+                self.state.rewards, command.kind, self.observation
+            )
+            else False
+        )
         error = None
         try:
             command.apply(self.game)
@@ -149,6 +240,8 @@ class GameEnv:
             command.kind,
             self.game.blind_score if accepted else None,
             self.game.blind_target if accepted else None,
+            winning_hand_available=winning_hand_available,
+            strong_hand_available=strong_hand_available,
         )
 
 
@@ -168,26 +261,79 @@ class BatchEnv:
         max_consecutive_rejections=32,
         rewards=None,
         *,
-        stop_at_ante_eight=True,
+        stop_after_ante=1,
+        small_blind_only=False,
+        boss_dataset=None,
+        boss_abilities=False,
+        boss_split="train",
     ):
+        if boss_dataset and small_blind_only:
+            raise ValueError("boss and Small Blind curricula are mutually exclusive")
+        if boss_abilities and not boss_dataset:
+            raise ValueError("boss_abilities requires a boss dataset")
+        self.boss_dataset = None
+        self.boss_abilities = boss_abilities
+        self.boss_split = boss_split
+        if boss_dataset:
+            from simulation.boss_curriculum import load_boss_dataset
+
+            if (
+                stop_after_ante != 1
+                or decks is not None
+                and any(d != engine.Deck.Red for d in decks)
+                or stakes is not None
+                and any(s != engine.Stake.White for s in stakes)
+            ):
+                raise ValueError(
+                    "boss curriculum requires Red/White and stop_after_ante=1"
+                )
+            self.boss_dataset = load_boss_dataset(boss_dataset)
         self.games = engine.new_batch(
             np.array(seeds, dtype=np.uint64), decks=decks, stakes=stakes
         )
         rewards = rewards if rewards is not None else RewardConfig()
+        self.small_blind_only = small_blind_only
         self.states = [
             EpisodeState(
                 horizon,
                 max_consecutive_rejections,
                 rewards,
-                stop_at_ante_eight=stop_at_ante_eight,
+                stop_after_ante=stop_after_ante,
+                small_blind_only=small_blind_only,
             )
             for _ in seeds
         ]
-        self.observations = self.games.observe()
+        self.observations = (
+            self.boss_dataset.restore_batch(
+                self.games,
+                range(len(seeds)),
+                seeds,
+                self.boss_split,
+                self.boss_abilities,
+            )
+            if self.boss_dataset
+            else self._start_small_blinds(range(len(seeds)))
+            if self.small_blind_only
+            else self.games.observe()
+        )
         self.snapshots = unbatch_observations(self.observations)
         for state, observation in zip(self.states, self.snapshots):
             state.reset(observation)
         self._refresh_policy_observations()
+
+    def _start_small_blinds(self, slots):
+        slots = set(slots)
+        result = self.games.step(
+            pack_commands(
+                [
+                    Command(0, source=0) if index in slots else None
+                    for index in range(len(self.states))
+                ]
+            )
+        )
+        if any(not result["accepted"][index] for index in slots):
+            raise RuntimeError("failed to start the first Small Blind")
+        return result["observations"]
 
     def _refresh_policy_observations(self):
         self.snapshots = [state.observation for state in self.states]
@@ -203,10 +349,19 @@ class BatchEnv:
         return np.array([not state.done for state in self.states], dtype=np.bool_)
 
     def reset(self, slots, seeds):
-        self.games.reset(
-            np.array(slots, dtype=np.int32), np.array(seeds, dtype=np.uint64)
+        if not self.boss_dataset:
+            self.games.reset(
+                np.array(slots, dtype=np.int32), np.array(seeds, dtype=np.uint64)
+            )
+        self.observations = (
+            self.boss_dataset.restore_batch(
+                self.games, slots, seeds, self.boss_split, self.boss_abilities
+            )
+            if self.boss_dataset
+            else self._start_small_blinds(slots)
+            if self.small_blind_only
+            else self.games.observe()
         )
-        self.observations = self.games.observe()
         self.snapshots = unbatch_observations(self.observations)
         for slot in slots:
             self.states[slot].reset(self.snapshots[slot])
@@ -219,6 +374,42 @@ class BatchEnv:
             for state, kind in zip(self.states, commands[:, 0])
         ):
             raise RuntimeError("reset completed slots before stepping them")
+        winning_hands = (
+            self.games.certain_winning_hands(
+                np.array(
+                    [
+                        not state.done
+                        and (self.boss_dataset or int(kind) == 3)
+                        and needs_winning_hand_feedback(state.rewards, int(kind))
+                        and state.observation["run.cat"][0] == 1
+                        for state, kind in zip(self.states, commands[:, 0])
+                    ],
+                    dtype=np.bool_,
+                )
+            )
+            if any(
+                (self.boss_dataset or int(kind) == 3)
+                and needs_winning_hand_feedback(state.rewards, int(kind))
+                for state, kind in zip(self.states, commands[:, 0])
+            )
+            else np.zeros(len(self.states), dtype=np.bool_)
+        )
+        strong_active = np.array(
+            [
+                not state.done
+                and not winning_hands[index]
+                and needs_strong_hand_feedback(
+                    state.rewards, int(kind), state.observation
+                )
+                for index, (state, kind) in enumerate(zip(self.states, commands[:, 0]))
+            ],
+            dtype=np.bool_,
+        )
+        strong_hands = (
+            self.games.certain_strong_hands(strong_active)
+            if strong_active.any()
+            else np.zeros(len(self.states), dtype=np.bool_)
+        )
         started = perf_counter() if profile else 0.0
         result = self.games.step(commands, profile=profile)
         boundary_finished = perf_counter() if profile else 0.0
@@ -234,6 +425,8 @@ class BatchEnv:
                     int(commands[index, 0]),
                     result["blind_scores"][index],
                     result["blind_targets"][index],
+                    winning_hand_available=bool(winning_hands[index]),
+                    strong_hand_available=bool(strong_hands[index]),
                 )
                 if result["attempted"][index]
                 else None

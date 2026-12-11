@@ -104,6 +104,7 @@ pub(crate) const BASE_HAND_SCORES: [HandScore; 12] = [
 ];
 
 /// Counters that persist across blind transitions and shop phases.
+#[derive(Clone)]
 pub(crate) struct GameCounters {
     pub(crate) round: u32,
     pub(crate) ante: u8,
@@ -165,6 +166,43 @@ pub struct GameState {
     regular_boss_blinds: RegularBossBlindHistory,
     finisher_boss_blinds: FinisherBossBlindHistory,
     pub(crate) rng: ChaCha12Rng,
+}
+
+// Counterfactual scoring owns every field and resumes the exact RNG stream.
+impl Clone for GameState {
+    fn clone(&self) -> Self {
+        Self {
+            blind: self.blind.clone(),
+            blind_selector: self.blind_selector.clone(),
+            deck: self.deck.clone(),
+            jokers: self.jokers.clone(),
+            money: self.money.clone(),
+            interest_cap: self.interest_cap.clone(),
+            consumable_capacity: self.consumable_capacity.clone(),
+            shop_discount_percent: self.shop_discount_percent.clone(),
+            edition_rate_multiplier: self.edition_rate_multiplier.clone(),
+            boss_rerolls_per_ante: self.boss_rerolls_per_ante.clone(),
+            boss_reroll_unlimited: self.boss_reroll_unlimited.clone(),
+            shop: self.shop.clone(),
+            vouchers: self.vouchers.clone(),
+            consumables: self.consumables.clone(),
+            last_consumable: self.last_consumable.clone(),
+            hand_scores: self.hand_scores.clone(),
+            counters: self.counters.clone(),
+            ox_target_hand: self.ox_target_hand.clone(),
+            ante_voucher: self.ante_voucher.clone(),
+            tags: self.tags.clone(),
+            tag_pack_openings: self.tag_pack_openings.clone(),
+            regular_boss_blinds: self.regular_boss_blinds.clone(),
+            finisher_boss_blinds: self.finisher_boss_blinds.clone(),
+            rng: {
+                let mut rng = ChaCha12Rng::from_seed(self.rng.get_seed());
+                rng.set_stream(self.rng.get_stream());
+                rng.set_word_pos(self.rng.get_word_pos());
+                rng
+            },
+        }
+    }
 }
 
 /// The point where the game is waiting for the next player or model decision.
@@ -448,9 +486,17 @@ impl GameState {
     }
 
     pub(crate) fn begin_blind_as(&mut self, kind: BlindKind) {
+        self.begin_blind_with_rules(kind, false);
+    }
+
+    fn begin_blind_with_rules(&mut self, kind: BlindKind, practice: bool) {
         self.deck.clear_debuffs();
         self.jokers.clear_blind_effects();
         self.blind.begin(kind, self.counters.ante);
+        if practice {
+            self.blind.disable_boss_ability();
+            self.blind.score_requirement = 600;
+        }
         self.blind.hand_size_modifier += self.tags.take_juggle_hand_size();
         self.update_jokers(UpdateEvent::RoundStarted);
         self.update_jokers(UpdateEvent::BlindSelected {
@@ -1867,6 +1913,30 @@ impl Game {
     }
 
     pub(crate) fn select_blind(&mut self, kind: BlindKind) -> Result<(), DecisionError> {
+        self.select_blind_with_rules(kind, false)
+    }
+
+    /// Start a neutral 600-chip boss exercise from an actual ante-one boss offer.
+    pub(crate) fn start_boss_practice(&mut self) -> Result<(), DecisionError> {
+        self.validate_boss_practice()?;
+        self.select_blind_with_rules(self.available_blind(), true)
+    }
+
+    pub(crate) fn validate_boss_practice(&self) -> Result<(), DecisionError> {
+        if self.decision_point != DecisionPoint::BlindSelection {
+            return Err(DecisionError::InvalidPhase);
+        }
+        if self.state.counters.ante != 1 || !self.available_blind().is_boss() {
+            return Err(DecisionError::InvalidBlindChoice);
+        }
+        Ok(())
+    }
+
+    fn select_blind_with_rules(
+        &mut self,
+        kind: BlindKind,
+        practice: bool,
+    ) -> Result<(), DecisionError> {
         if self.decision_point != DecisionPoint::BlindSelection {
             return Err(DecisionError::InvalidPhase);
         }
@@ -1878,7 +1948,11 @@ impl Game {
         let retained = self.hand.take_cards();
         self.state.deck.discard_cards(retained);
         self.state.deck.reset_deck();
-        self.state.begin_blind_as(kind);
+        if practice {
+            self.state.begin_blind_with_rules(kind, true);
+        } else {
+            self.state.begin_blind_as(kind);
+        }
         self.state.deal_cards(&mut self.hand);
         self.state.resolve_blind_end(&mut self.hand);
         self.decision_point = if (self.hand.cards().is_empty()
@@ -2013,3 +2087,11 @@ mod catalogue_ownership_tests;
 #[cfg(test)]
 #[path = "tests/catalogue_packs.rs"]
 mod catalogue_packs_tests;
+
+#[cfg(test)]
+#[path = "tests/boss_practice.rs"]
+mod boss_practice_tests;
+
+#[cfg(test)]
+#[path = "tests/winning_hand.rs"]
+mod winning_hand_tests;

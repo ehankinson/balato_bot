@@ -1,11 +1,13 @@
-"""Joint per-object encoders, shared attention, and conditional pointer heads."""
+"""A specialist policy's object encoders, attention, and conditional pointer heads."""
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from math import sqrt
 
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from simulation.encoder import (
     CONTEXT,
@@ -23,8 +25,11 @@ class ModelConfig:
     width: int = 64
     heads: int = 4
     depth: int = 2
+    use_hand_head: bool = False
 
     def __post_init__(self):
+        if type(self.use_hand_head) is not bool:
+            raise ValueError("use_hand_head must be a boolean")
         if (
             self.width <= 0
             or self.heads <= 0
@@ -95,6 +100,7 @@ class PreparedBatch:
     joker_suits: torch.Tensor
     joker_hands: torch.Tensor
     links: dict[str, tuple[torch.Tensor, torch.Tensor]]
+    hand_counts: torch.Tensor | None = None
 
     def to(self, device):
         return PreparedBatch(
@@ -109,6 +115,7 @@ class PreparedBatch:
                 name: (rows.to(device), slots.to(device))
                 for name, (rows, slots) in self.links.items()
             },
+            self.hand_counts.to(device) if self.hand_counts is not None else None,
         )
 
 
@@ -119,6 +126,7 @@ class PolicyOutput:
     value: torch.Tensor
     rows: dict[str, torch.Tensor]
     lengths: list[dict[str, int]]
+    hand_counts: torch.Tensor | None = None
 
     def objects(self, game, collection):
         return self.rows[collection][game, : self.lengths[game][collection]]
@@ -141,6 +149,7 @@ class PolicyOutput:
             full(self.value),
             {name: full(rows) for name, rows in self.rows.items()},
             lengths,
+            full(self.hand_counts) if self.hand_counts is not None else None,
         )
 
 
@@ -184,6 +193,68 @@ class GamePolicy(nn.Module):
         self.stop_head = nn.Linear(width, 1)
         self.source_known = nn.Linear(1, 1, bias=False)
         self.history = nn.GRUCell(width, width)
+        from simulation.hand_ranking import HandHead
+
+        self.hand_head = HandHead(width) if config.use_hand_head else None
+
+    def with_hand_head(self):
+        """Add a trainable hand head to this policy, preserving its shared weights."""
+        if self.hand_head is not None:
+            return self
+        model = GamePolicy(replace(self.config, use_hand_head=True), self.limits).to(
+            next(self.parameters()).device
+        )
+        state = model.state_dict()
+        state.update(self.state_dict())
+        model.load_state_dict(state, strict=True)
+        return model
+
+    def rank_hands(self, observations, candidates):
+        if self.hand_head is None:
+            raise ValueError("policy has no hand head; enable use_hand_head")
+        return self.hand_head(self(observations), candidates)
+
+    def choose(self, observation, candidates):
+        return self.choose_batch([observation], [candidates])[0]
+
+    def choose_batch(self, observations, candidates):
+        """Deterministic best-hand evaluation of this same policy, without an oracle."""
+        from simulation.hand_ranking import HandPrediction
+
+        if not observations or len(observations) != len(candidates):
+            raise ValueError("observations and candidates must be nonempty and aligned")
+        was_training = self.training
+        self.eval()
+        choices = []
+        try:
+            with torch.no_grad():
+                for start, stop in self.chunk_bounds(observations):
+                    predictions = self.rank_hands(
+                        observations[start:stop], candidates[start:stop]
+                    )
+                    for prediction, selections in zip(
+                        predictions, candidates[start:stop]
+                    ):
+                        prediction.check_finite()
+                        index = int(prediction.logits.argmax())
+                        score = max(
+                            0.0,
+                            math.expm1(
+                                min(
+                                    math.log1p(2**64 - 1),
+                                    float(prediction.log_scores[index]),
+                                )
+                            ),
+                        )
+                        choices.append(HandPrediction(tuple(selections[index]), score))
+        finally:
+            self.train(was_training)
+        return choices
+
+    def select_hand(self, game):
+        from simulation.hand_ranking import legal_hand_targets
+
+        return self.choose(game.observe(), legal_hand_targets(game))
 
     def prepare(self, observations):
         if not observations:
@@ -286,6 +357,19 @@ class GamePolicy(nn.Module):
             if ((raw[selected] < 0) | (raw[selected] > maximum)).any():
                 raise UnsupportedObservation("invalid Joker tooltip category")
             category_ids.append(torch.where(selected, raw + 1, 0))
+        hand_counts = None
+        if self.hand_head is not None:
+            identities = features["hand"].ids[:, :2]
+            visible = identities > 0
+            raw = (identities - 1).clamp_min(0)
+            counts = torch.cat(
+                (
+                    F.one_hot(raw[:, 0], 15) * visible[:, :1],
+                    F.one_hot(raw[:, 1], 4) * visible[:, 1:2],
+                ),
+                -1,
+            ).float()
+            hand_counts = counts[positions["hand"]] * present["hand"][:, :, None]
         return PreparedBatch(
             features,
             positions,
@@ -294,6 +378,7 @@ class GamePolicy(nn.Module):
             self.joker_value_encoder.prepare(value_rows),
             *category_ids,
             links,
+            hand_counts,
         )
 
     def chunk_bounds(self, observations):
@@ -366,6 +451,7 @@ class GamePolicy(nn.Module):
             self.value_head(state).squeeze(-1),
             {name: hidden[:, span] for name, span in spans.items()},
             batch.lengths,
+            batch.hand_counts,
         )
 
     def forward(self, observations):

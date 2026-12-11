@@ -1,0 +1,186 @@
+from copy import deepcopy
+from dataclasses import replace
+
+import numpy as np
+import pytest
+import torch
+
+import balatro_engine as engine
+from simulation.agent import PairedPolicy, decision_owner, policy_optimizers
+from simulation.decoder import Command, decode_agent_batch, evaluate_actions, pack_commands
+from simulation.env import BatchEnv
+from simulation.hand_practice import update_practice
+from simulation.hand_ranking_data import question_from_game
+from simulation.policy import ModelConfig
+from simulation.ppo import compute_gae, update_policy
+from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, transition_reward
+from simulation.rollout import collect_runs
+from simulation.training_config import TrainingConfig
+from simulation.training_evaluation import save_checkpoint, load_checkpoint, load_policy
+
+
+@pytest.fixture(autouse=True)
+def one_thread():
+    old = torch.get_num_threads()
+    torch.set_num_threads(1)
+    torch.manual_seed(42)
+    yield
+    torch.set_num_threads(old)
+
+
+def agent(hand=False):
+    pair = PairedPolicy(ModelConfig(16, 2, 1, use_hand_head=hand))
+    with torch.no_grad():
+        for policy in pair.policies.values():
+            policy.action_head.weight.zero_()
+            policy.action_head.bias.fill_(-1000)
+            policy.action_head.bias[0] = 1000
+            policy.action_head.bias[2] = 900
+            policy.source_query.weight.zero_()
+            policy.source_query.bias.zero_()
+            policy.target_query.weight.zero_()
+            policy.target_query.bias.zero_()
+            policy.stop_head.weight.zero_()
+            policy.stop_head.bias.fill_(-1000)
+    return pair
+
+
+def test_pair_has_independent_parameters_and_only_blind_has_hand_head():
+    pair = agent(True)
+    shop, blind = pair.policies.values()
+    assert {p.data_ptr() for p in shop.parameters()}.isdisjoint(p.data_ptr() for p in blind.parameters())
+    assert not torch.equal(shop.roles.weight, blind.roles.weight)
+    assert shop.hand_head is None and blind.hand_head is not None
+    assert decision_owner(engine.new(0).observe()) == 'shop'
+    g = engine.new(0)
+    Command(0, source=0).apply(g)
+    obs = g.observe()
+    assert decision_owner(obs) == 'blind'
+    obs['run.cat'][0] = 3
+    obs['pack.cat'][2] = 1
+    assert decision_owner(obs) == 'blind'
+    obs['pack.cat'][2] = 2
+    assert decision_owner(obs) == 'shop'
+    obs['run.cat'][0] = 4
+    with pytest.raises(ValueError, match='phase'):
+        decision_owner(obs)
+
+
+def test_mixed_batch_routes_actions_values_and_inactive_slots():
+    pair = agent()
+    with torch.no_grad():
+        pair.policies['shop'].action_head.bias[1] = 2000
+        pair.policies['shop'].value_head.weight.zero_()
+        pair.policies['shop'].value_head.bias.fill_(11)
+        pair.policies['blind'].value_head.weight.zero_()
+        pair.policies['blind'].value_head.bias.fill_(22)
+    env = BatchEnv([0, 1, 2])
+    env.step(pack_commands([Command(0, source=0), None, None]))
+    with torch.no_grad():
+        decoded, values = decode_agent_batch(pair, env.games, env.snapshots, np.array([True, True, False]), False)
+    assert [t.command.kind if t else None for t in decoded.traces] == [2, 1, None]
+    assert values.tolist() == [22, 11, 0]
+    assert decoded.commands[2, 0] == -1
+    assert all(r is None or r.accepted for r in env.step(decoded.commands).results)
+
+
+def winning_episode(pair):
+    # Seed 193's first five cards clear the 300-point blind in a single hand.
+    return collect_runs(pair, [193], [engine.Deck.Red], [engine.Stake.White], 2, 1,
+                        stochastic=False, small_blind_only=False, rewards=replace(ANTE2_REWARDS, ante1_completion=None))[0]
+
+
+def test_shared_return_crosses_shop_to_blind_and_each_policy_updates():
+    pair = agent()
+    episode = winning_episode(pair)
+    assert [decision_owner(t.observation) for t in episode.transitions] == ['shop', 'blind']
+    assert episode.transitions[-1].reward == 25
+    # Curriculum stop is external here; make this cleared blind the team objective.
+    terminal = replace(episode.transitions[-1], terminated=True, truncated=False)
+    episode = replace(episode, transitions=(episode.transitions[0], terminal), bootstrap_value=0)
+    transitions, returns, _ = compute_gae([episode], 1, 1)
+    assert returns.tolist() == pytest.approx([25, 25])
+    for t in transitions:
+        policy = pair.policy_for(t.observation)
+        log, _ = evaluate_actions(policy, policy([t.observation]), [t.trace])
+        assert float(log[0].detach()) == pytest.approx(t.old_log_prob, abs=1e-5)
+    before = {role: deepcopy(p.state_dict()) for role, p in pair.policies.items()}
+    optimizers = policy_optimizers(pair, 1e-4)
+    metrics = update_policy(pair, optimizers, [episode], TrainingConfig(ppo_epochs=1, minibatch_size=8))
+    assert metrics.shop_update_count == metrics.blind_update_count == 1
+    for role in pair.policies:
+        assert any(not torch.equal(before[role][k], v) for k, v in pair.policies[role].state_dict().items())
+        assert optimizers[role].state
+
+
+def test_shop_only_batch_does_not_update_blind_or_its_optimizer():
+    pair = agent(True)
+    before = deepcopy(pair.policies['blind'].state_dict())
+    episodes = collect_runs(pair, [0], [engine.Deck.Red], [engine.Stake.White], 1, stochastic=False)
+    optimizers = policy_optimizers(pair, 1e-4)
+    metrics = update_policy(pair, optimizers, episodes, TrainingConfig(ppo_epochs=1))
+    assert metrics.shop_update_count == 1 and metrics.blind_update_count == 0
+    assert not optimizers['blind'].state
+    for k, v in before.items():
+        torch.testing.assert_close(v, pair.policies['blind'].state_dict()[k], rtol=0, atol=0)
+
+
+def test_hand_practice_only_updates_blind():
+    pair = agent(True)
+    game = engine.new(193)
+    Command(0, source=0).apply(game)
+    question = question_from_game(game, 193, 0)
+    before = {r:deepcopy(p.state_dict()) for r,p in pair.policies.items()}
+    optimizer = torch.optim.Adam(pair.policies['blind'].parameters(), lr=1e-4)
+    update_practice(pair.policies['blind'], optimizer, [question])
+    for k, v in before['shop'].items():
+        torch.testing.assert_close(v, pair.policies['shop'].state_dict()[k], rtol=0, atol=0)
+    assert all(p.grad is None for p in pair.policies['shop'].parameters())
+    assert any(not torch.equal(v, pair.policies['blind'].state_dict()[k]) for k,v in before['blind'].items())
+
+
+def test_paired_checkpoint_roundtrips_both_models_and_optimizers(tmp_path):
+    pair = agent(True)
+    optimizers = policy_optimizers(pair, 1e-4)
+    episodes = collect_runs(pair, [193], [engine.Deck.Red], [engine.Stake.White], 3, stochastic=False)
+    update_policy(pair, optimizers, episodes, TrainingConfig(ppo_epochs=1))
+    path = tmp_path/'team.pt'
+    config = TrainingConfig(model=pair.config)
+    save_checkpoint(path, pair, optimizers, 3, None, config)
+    payload = torch.load(path, weights_only=True)
+    assert payload['architecture'] == 'paired_shop_blind_v1'
+    assert set(payload['optimizer_state_dict']) == {'shop', 'blind'}
+    restored = PairedPolicy(pair.config)
+    restored_optimizers = policy_optimizers(restored, 9e-4)
+    state = load_checkpoint(path, restored, restored_optimizers, True)
+    assert state.iterations_completed == 3
+    for k,v in pair.state_dict().items():
+        torch.testing.assert_close(v, restored.state_dict()[k], rtol=0, atol=0)
+    for role in optimizers:
+        assert restored_optimizers[role].param_groups[0]['lr'] == 1e-4
+        assert len(restored_optimizers[role].state) == len(optimizers[role].state)
+    assert isinstance(load_policy(path), PairedPolicy)
+    del payload['optimizer_state_dict']['blind']
+    torch.save(payload, path)
+    untouched = deepcopy(restored.state_dict())
+    with pytest.raises(ValueError, match='both shop and blind'):
+        load_checkpoint(path, restored, restored_optimizers, True)
+    for k,v in untouched.items():
+        torch.testing.assert_close(v, restored.state_dict()[k], rtol=0, atol=0)
+    payload['architecture'] = 'shared_attention_v2'
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match='incompatible'):
+        load_policy(path)
+
+
+@pytest.mark.parametrize("rewards", [ANTE1_REWARDS, ANTE2_REWARDS])
+def test_team_reward_has_no_action_or_inventory_shaping(rewards):
+    assert rewards.avoidable_discard == 0
+    assert rewards.strong_hand_discard == 0
+    assert rewards.missed_winning_play == 0
+    assert rewards.joker_inventory == 0
+    game = engine.new(193)
+    Command(0, source=0).apply(game)
+    obs = game.observe()
+    assert transition_reward(obs, obs, True, rewards, command_kind=3,
+                             winning_hand_available=True, strong_hand_available=True) == 0

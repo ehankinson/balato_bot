@@ -17,3 +17,4 @@ pub(crate) mod selection;
 pub(crate) mod shop;
 pub(crate) mod tag;
 pub(crate) mod voucher;
+pub(crate) mod winning_hand;

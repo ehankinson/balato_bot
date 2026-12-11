@@ -18,6 +18,56 @@ struct PyGame {
 
 #[pymethods]
 impl PyGame {
+    /// Exact deterministic scores for all legal subsets, or None if uncertain.
+    fn certain_hand_scores<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Vec<Bound<'py, pyo3::types::PyDict>>>> {
+        self.game
+            .certain_hand_scores()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))?
+            .map(|scores| {
+                scores
+                    .into_iter()
+                    .map(|score| {
+                        let item = pyo3::types::PyDict::new(py);
+                        item.set_item("targets", score.targets)?;
+                        item.set_item("score", score.score)?;
+                        Ok(item)
+                    })
+                    .collect()
+            })
+            .transpose()
+    }
+
+    /// Training curriculum: neutralize the offered Ante 1 boss before any start effects.
+    fn start_boss_practice(&mut self) -> PyResult<()> {
+        self.game
+            .start_boss_practice()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
+    }
+
+    /// Training-only certainty check over legal card subsets; no live mutation.
+    fn has_certain_winning_hand(&self) -> PyResult<bool> {
+        self.game
+            .has_certain_winning_hand()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
+    }
+
+    /// Certify a legal hand scoring at least 75% of the remaining blind target.
+    fn has_certain_strong_hand(&self) -> PyResult<bool> {
+        self.game
+            .has_certain_strong_hand()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
+    }
+
+    /// Training-only winning card indices, or None when no win can be certified.
+    fn certain_winning_hand(&self) -> PyResult<Option<Vec<usize>>> {
+        self.game
+            .certain_winning_hand()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
+    }
+
     /// Read the current boundary without advancing work or consuming RNG.
     fn observe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         python_arrays::observation(

@@ -124,8 +124,13 @@ def test_complete_schema_at_every_supported_decision_boundary(phase):
     assert observation["sections"][:4].tolist() == [phase == n for n in range(4)]
     assert len(observation["hand.present"]) == (8 if phase == 1 else 0)
     assert len(observation["shop_items.present"]) == (2 if phase == 2 else 0)
-    if phase != 0:
+    if phase == 5:
         assert not observation["blind_offers.present"].any()
+    else:
+        assert observation["blind_offers.present"].all()
+        assert observation["blind_offers.visible"][2, 1]
+    if phase != 0:
+        assert not observation["blind_offers.flags"].any()
     if phase != 1:
         assert not observation["blind.visible"].any()
         assert not observation["blind.num"].any()
@@ -138,14 +143,27 @@ def test_complete_schema_at_every_supported_decision_boundary(phase):
 
 
 # Fixed seeded public trajectories, with no private state construction.
+@pytest.mark.parametrize("seed", [0, 4, 79, 169, 270])
+def test_red_white_starts_with_four_dollars_and_guarantees_first_shop_buffoon(seed):
+    game = engine.new(seed, deck=engine.Deck.Red, stake=engine.Stake.White)
+    before = game.observe()
+    assert before["run.cat"][1:3].tolist() == [1, 1]
+    assert before["run.num"][0] == pytest.approx(np.log1p(4))
+    game = finished_blind(seed)
+    packs = game.observe()
+    assert packs["shop_packs.cat"][0].tolist() == [3, 0]  # Normal Buffoon
+    assert packs["shop_packs.num"][0, 0] == pytest.approx(np.log1p(4))
+    assert len(packs["shop_packs.present"]) == 2
+
+
 @pytest.mark.parametrize(
     "seed,slot,kind,has_hand",
     [
-        (0, 0, 2, False),  # Celestial
-        (0, 1, 0, False),  # Standard
+        (0, 1, 2, False),  # Celestial
+        (79, 1, 0, False),  # Standard
         (4, 0, 3, False),  # Buffoon
-        (79, 1, 1, True),  # Arcana
-        (270, 0, 4, True),  # Spectral
+        (169, 1, 1, True),  # Arcana
+        (270, 1, 4, True),  # Spectral
     ],
 )
 def test_all_pack_kinds_have_separate_offers_and_clear_temporary_sections(
@@ -297,7 +315,7 @@ def test_source_queries_and_empty_unavailable_queries():
 
 
 def test_pack_consumable_sources_and_targets_use_separate_collections():
-    game = finished_blind(79)
+    game = finished_blind(169)
     game.apply_action(engine.Action.BuyPack, source=1)
     action = engine.Action.UsePackConsumable
     before = game.observe()
@@ -323,7 +341,7 @@ def test_owned_consumable_source_masks_and_no_target_commands():
     game = finished_blind(deck=engine.Deck.Magic)
     assert len(game.observe()["consumables.present"]) == 2
     assert not game.action_constraints(engine.Action.UseConsumable)["source_mask"].any()
-    game.apply_action(engine.Action.BuyPack, source=0)
+    game.apply_action(engine.Action.BuyPack, source=1)
     sources = game.action_constraints(engine.Action.UsePackConsumable)["source_mask"]
     game.apply_action(
         engine.Action.UsePackConsumable, source=int(np.flatnonzero(sources)[0])
@@ -437,3 +455,37 @@ def test_terminal_observations_are_stable_and_have_no_available_actions():
     with pytest.raises(ValueError):
         game.apply_action(engine.Action.PlayCards, targets=indices([0]))
     assert_equal(final, game.observe())
+
+
+def test_blind_previews_reach_policy_inputs_during_play_shop_and_pack_selection():
+    from simulation.policy import GamePolicy, ModelConfig
+
+    game = engine.new(0)
+    initial = game.observe()
+    game.apply_action(engine.Action.SelectBlind, source=0)
+    observations = [game.observe()]
+    for _ in range(4):
+        phase = game.apply_action(engine.Action.PlayCards, targets=indices(range(5)))
+        if phase != 1:
+            break
+    assert phase == 2
+    observations.append(game.observe())
+    game.apply_action(engine.Action.BuyPack, source=0)
+    observations.append(game.observe())
+    for observation in observations:
+        np.testing.assert_array_equal(
+            observation["blind_offers.cat"], initial["blind_offers.cat"]
+        )
+        np.testing.assert_array_equal(
+            observation["blind_offers.num"], initial["blind_offers.num"]
+        )
+        assert observation["blind_offers.present"].all()
+        assert observation["blind_offers.visible"][2, 1]
+        assert not observation["blind_offers.flags"].any()
+        assert not observation["action_kinds"][[0, 1]].any()
+    torch.manual_seed(16)
+    model = GamePolicy(ModelConfig(16, 2, 1))
+    with torch.no_grad():
+        output = model(observations)
+    assert all(length["blind_offers"] == 3 for length in output.lengths)
+    assert torch.isfinite(output.value).all()

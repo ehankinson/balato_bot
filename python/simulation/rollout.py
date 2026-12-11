@@ -22,6 +22,8 @@ class Transition:
     error: str | None
     completed_blind_score: int | None
     completed_blind_target: int | None
+    winning_hand_available: bool = False
+    strong_hand_available: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,9 +56,10 @@ def collect_episode(model, env, seed, stochastic=True):
     try:
         with torch.no_grad():
             while not env.done:
-                output = model([observation])
+                policy = model.policy_for(observation)
+                output = policy([observation])
                 decoded = decode_action(
-                    model, output, env.game, observation, stochastic
+                    policy, output, env.game, observation, stochastic
                 )
                 result = env.step(decoded.trace.command)
                 if not result.accepted and decoded.trace.source_known:
@@ -77,11 +80,13 @@ def collect_episode(model, env, seed, stochastic=True):
                         result.error,
                         result.completed_blind_score,
                         result.completed_blind_target,
+                        result.winning_hand_available,
+                        result.strong_hand_available,
                     )
                 )
                 observation = result.observation
             bootstrap = (
-                0.0 if result.terminated else float(model([observation]).value[0])
+                0.0 if result.terminated else float(model.values([observation])[0])
             )
     finally:
         model.train(was_training)
@@ -92,7 +97,7 @@ def collect_episode(model, env, seed, stochastic=True):
 
 def collect_episodes(model, env, stochastic=True):
     """Advance live slots together. Finished observations survive until explicit reset."""
-    from simulation.decoder import decode_action_batch
+    from simulation.decoder import decode_agent_batch
 
     transitions = [[] for _ in env.states]
     completed = [None for _ in env.states]
@@ -103,16 +108,12 @@ def collect_episodes(model, env, stochastic=True):
             while env.active.any():
                 observations = env.snapshots
                 active = env.active
-                live = np.flatnonzero(active)
-                output = model([observations[index] for index in live]).expand(
-                    live, len(observations)
-                )
-                decoded = decode_action_batch(
-                    model, output, env.games, observations, active, stochastic
+                decoded, values = decode_agent_batch(
+                    model, env.games, observations, active, stochastic
                 )
                 # Transfer statistics together, rather than reading a GPU scalar per slot.
                 stats = (
-                    torch.stack((decoded.log_probs, output.value), -1)
+                    torch.stack((decoded.log_probs, values), -1)
                     .detach()
                     .cpu()
                     .numpy()
@@ -140,6 +141,8 @@ def collect_episodes(model, env, stochastic=True):
                             result.error,
                             result.completed_blind_score,
                             result.completed_blind_target,
+                            result.winning_hand_available,
+                            result.strong_hand_available,
                         )
                     )
                 finished = [
@@ -153,8 +156,8 @@ def collect_episodes(model, env, stochastic=True):
                 bootstrap = {}
                 if truncated:
                     values = (
-                        model([env.snapshots[index] for index in truncated])
-                        .value.detach()
+                        model.values([env.snapshots[index] for index in truncated])
+                        .detach()
                         .cpu()
                         .numpy()
                     )
@@ -182,7 +185,11 @@ def collect_runs(
     rewards=None,
     stochastic=True,
     *,
-    stop_at_ante_eight=True,
+    stop_after_ante=1,
+    small_blind_only=False,
+    boss_dataset=None,
+    boss_abilities=False,
+    boss_split="train",
 ):
     from simulation.env import BatchEnv
 
@@ -200,7 +207,11 @@ def collect_runs(
             horizon,
             max_consecutive_rejections,
             rewards,
-            stop_at_ante_eight=stop_at_ante_eight,
+            stop_after_ante=stop_after_ante,
+            small_blind_only=small_blind_only,
+            boss_dataset=boss_dataset,
+            boss_abilities=boss_abilities,
+            boss_split=boss_split,
         )
         episodes.extend(collect_episodes(model, env, stochastic))
     return episodes

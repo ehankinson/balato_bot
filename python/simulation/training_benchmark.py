@@ -12,11 +12,11 @@ from statistics import median
 from time import perf_counter
 
 import torch
-from torch.optim import Adam
 
 import balatro_engine as engine
 from simulation.decoder import ACTION_NAMES
-from simulation.policy import GamePolicy, ModelConfig
+from simulation.policy import ModelConfig
+from simulation.agent import PairedPolicy, policy_optimizers, decision_owner, ROLES
 from simulation.ppo import update_policy
 from simulation.rollout import collect_runs
 from simulation.training_config import TrainingConfig
@@ -56,7 +56,7 @@ def run_benchmark(
     torch.set_num_threads(threads)
     torch.manual_seed(seed)
     config = model_config or ModelConfig()
-    model = GamePolicy(config)
+    model = PairedPolicy(config)
     if checkpoint is not None:
         model = load_policy(checkpoint, device="cpu")
         config = model.config
@@ -96,7 +96,7 @@ def run_benchmark(
     durations, update_counts = [], []
     for _ in range(repeats):
         model.load_state_dict(initial_weights)
-        optimizer = Adam(model.parameters(), lr=train_config.learning_rate)
+        optimizer = policy_optimizers(model, train_config.learning_rate)
         torch.manual_seed(seed + 1)
         started = perf_counter()
         metrics = update_policy(model, optimizer, runs, train_config)
@@ -113,7 +113,11 @@ def run_benchmark(
         "median_training_seconds": median(durations),
         "ppo_update_counts": update_counts,
         "expected_ppo_updates_per_repeat": ppo_epochs
-        * ((len(transitions) + minibatch_size - 1) // minibatch_size),
+        * sum(
+            (sum(decision_owner(t.observation) == role for t in transitions)
+             + minibatch_size - 1) // minibatch_size
+            for role in ROLES
+        ),
         "action_kind_counts": action_counts,
         "model_config": asdict(config),
         "torch_threads": torch.get_num_threads(),
@@ -130,7 +134,7 @@ def run_benchmark(
     }
     if profile:
         model.load_state_dict(initial_weights)
-        optimizer = Adam(model.parameters(), lr=train_config.learning_rate)
+        optimizer = policy_optimizers(model, train_config.learning_rate)
         torch.manual_seed(seed + 1)
         profiler = cProfile.Profile()
         profiler.enable()

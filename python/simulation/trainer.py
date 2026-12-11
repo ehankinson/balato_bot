@@ -1,56 +1,186 @@
+import argparse
+from pathlib import Path
 from time import perf_counter
 
 import torch
-from torch.optim import Adam
 from torch.utils.tensorboard import SummaryWriter
 
 import balatro_engine as engine
-from simulation.policy import GamePolicy
+from simulation.hand_rehearsal import HandRehearsal, format_rehearsal_summary
+from simulation.agent import PairedPolicy, policy_optimizers
 from simulation.ppo import update_policy
 from simulation.rollout_pool import RolloutPool
 from simulation.training_config import TrainingConfig
 from simulation.training_evaluation import (
+    CheckpointHistory,
     evaluate_model,
     load_checkpoint,
-    save_checkpoint,
+    resume_latest_config,
 )
 from simulation.training_logging import (
+    format_evaluation_summary,
     format_iteration_summary,
     write_evaluation_metrics,
     write_iteration_metrics,
 )
 
 
-def train(config):
+def train(config, *, progress_callback=None):
     run_started = perf_counter()
     torch.manual_seed(config.seed)
-    model = GamePolicy(config.model, config.limits).to(config.device)
-    optimizer = Adam(model.parameters(), lr=config.learning_rate)
-    start, evaluation = 0, None
+    model = PairedPolicy(config.model, config.limits).to(config.device)
+    optimizer = policy_optimizers(model, config.learning_rate)
+    start, evaluation, best_evaluation = 0, None, None
+    rehearsal_state = None
     if config.resume_checkpoint:
         state = load_checkpoint(
             config.resume_checkpoint, model, optimizer, config.resume_optimizer
         )
-        start, evaluation = state.iterations_completed, state.evaluation
-        for group in optimizer.param_groups:
-            group["lr"] = config.learning_rate
+        start = state.iterations_completed
+        rehearsal_state = state.hand_rehearsal_state
+        if (
+            rehearsal_state
+            and state.training_config.get("stop_after_ante") != config.stop_after_ante
+        ):
+            # The new curriculum needs a fresh fixed holdout; training replay stays useful.
+            rehearsal_state = {**rehearsal_state, "heldout_entries": []}
+        # Scores from another curriculum or evaluation seed set are not
+        # comparable, even when its model weights are a valid starting point.
+        evaluation_fields = (
+            "small_blind_only",
+            "boss_dataset",
+            "boss_abilities",
+            "stop_after_ante",
+            "horizon",
+            "max_consecutive_rejections",
+            "decks",
+            "stake",
+            "evaluation_episodes",
+            "evaluation_seed",
+        )
+        if all(
+            state.training_config.get(name, False if name == "boss_abilities" else None)
+            == getattr(config, name)
+            for name in evaluation_fields
+        ):
+            evaluation = state.evaluation
+            if (
+                Path(config.resume_checkpoint).resolve()
+                == Path(config.checkpoint_path).resolve()
+            ):
+                best_evaluation = state.best_evaluation
+        for policy_optimizer in optimizer.values():
+            for group in policy_optimizer.param_groups:
+                group["lr"] = config.learning_rate
+    if config.hand_rehearsal_interval:
+        training_end = (
+            config.seed + (start + config.iterations) * config.episodes_per_update
+        )
+        evaluation_end = config.evaluation_seed + config.evaluation_episodes
+        if config.seed < evaluation_end and config.evaluation_seed < training_end:
+            raise ValueError(
+                "training seed range overlaps the reserved evaluation games"
+            )
+    rehearsal = (
+        HandRehearsal(model.policies["blind"], config, rehearsal_state)
+        if config.hand_rehearsal_interval
+        else None
+    )
+    checkpoints = CheckpointHistory(config, best_evaluation)
     env_options = {
         "max_consecutive_rejections": config.max_consecutive_rejections,
         "stake": getattr(engine.Stake, config.stake),
         "rewards": config.rewards,
-        "stop_at_ante_eight": config.stop_at_ante_eight,
+        "stop_after_ante": config.stop_after_ante,
+        "small_blind_only": config.small_blind_only,
+        "boss_dataset": config.boss_dataset,
+        "boss_abilities": config.boss_abilities,
     }
+
+    def evaluate_current():
+        return evaluate_model(
+            model,
+            config.evaluation_episodes,
+            config.evaluation_seed,
+            config.horizon,
+            batch_size=config.rollout_batch_size,
+            decks=tuple(getattr(engine.Deck, name) for name in config.decks),
+            episode_callback=rehearsal.capture_evaluation if rehearsal else None,
+            **env_options,
+        )
+
     completed = start
     save_needed = True
-    iteration_seconds = final_save_seconds = 0.0
+    final_save_seconds = 0.0
     with (
         RolloutPool(config.rollout_workers, config.model, config.limits) as rollouts,
         SummaryWriter(config.tensorboard_log_dir) as writer,
     ):
+
+        def rehearse(iteration):
+            metrics = rehearsal.run(model.policies["blind"], iteration)
+            for name, value in metrics.items():
+                writer.add_scalar(f"hand_rehearsal/{name}", value, iteration)
+            writer.flush()
+            print(format_rehearsal_summary(iteration, metrics), flush=True)
+
         setup_seconds = perf_counter() - run_started
         writer.add_scalar("timing/setup_seconds", setup_seconds, start)
         try:
-            for iteration in range(start, start + config.iterations):
+            if rehearsal is not None and rehearsal.pending_iteration is not None:
+                pending = rehearsal.pending_iteration
+                if pending != completed + 1:
+                    raise ValueError(
+                        "pending hand rehearsal does not match checkpoint iteration"
+                    )
+                save_needed = True
+                evaluation = None
+                if rehearsal.needs_holdout:
+                    evaluate_current()
+                rehearse(pending)
+                completed = pending
+            if (config.boss_dataset or config.model.use_hand_head) and (
+                evaluation is None
+                or (rehearsal is not None and rehearsal.needs_holdout)
+            ):
+                initial_started = perf_counter()
+                evaluation = evaluate_current()
+                write_evaluation_metrics(writer, completed, evaluation)
+                writer.add_scalar(
+                    "timing/initial_eval_seconds",
+                    perf_counter() - initial_started,
+                    completed,
+                )
+                initial_started = perf_counter()
+                checkpoints.save(
+                    model,
+                    optimizer,
+                    completed,
+                    evaluation,
+                    freshly_evaluated=True,
+                    hand_rehearsal_state=rehearsal.state_dict() if rehearsal else None,
+                )
+                writer.add_scalar(
+                    "timing/initial_save_seconds",
+                    perf_counter() - initial_started,
+                    completed,
+                )
+                save_needed = False
+                print(
+                    format_evaluation_summary(
+                        completed,
+                        evaluation,
+                        config.evaluation_seed,
+                        checkpoints.best_evaluation,
+                    )
+                    + " | Baseline",
+                    flush=True,
+                )
+                if progress_callback is not None:
+                    progress_callback(
+                        completed, evaluation, checkpoints.best_evaluation, None
+                    )
+            for iteration in range(completed, start + config.iterations):
                 iteration_started = perf_counter()
                 # An interrupted PPO update may have changed weights without
                 # advancing completed, so completion alone cannot track saves.
@@ -77,43 +207,54 @@ def train(config):
                     config.max_consecutive_rejections,
                     config.rewards,
                     seed=config.seed + iteration * config.rollout_workers,
-                    stop_at_ante_eight=config.stop_at_ante_eight,
+                    stop_after_ante=config.stop_after_ante,
+                    small_blind_only=config.small_blind_only,
+                    boss_dataset=config.boss_dataset,
+                    boss_abilities=config.boss_abilities,
                 )
                 rollout_seconds = perf_counter() - rollout_started
                 train_started = perf_counter()
+                if rehearsal is not None:
+                    rehearsal.capture(
+                        episodes, seeds, decks, [config.stake] * len(seeds)
+                    )
+                    rehearsal.save_buffer(config.checkpoint_path, iteration + 1)
+                # Once weights change, the previous evaluation no longer
+                # describes this model, including interrupted updates.
+                evaluation = None
                 metrics = update_policy(model, optimizer, episodes, config)
                 # update_policy's CPU metric reads synchronize optimizer work.
+                next_iteration = iteration + 1
+                rehearsal_due = rehearsal is not None and rehearsal.due(next_iteration)
+                if rehearsal_due:
+                    rehearse(next_iteration)
+                completed = next_iteration
                 train_seconds = perf_counter() - train_started
-                completed = iteration + 1
                 eval_seconds = save_seconds = 0.0
+                freshly_evaluated = False
                 if completed % config.evaluation_interval == 0:
                     eval_started = perf_counter()
-                    evaluation = evaluate_model(
-                        model,
-                        config.evaluation_episodes,
-                        config.evaluation_seed,
-                        config.horizon,
-                        batch_size=config.rollout_batch_size,
-                        decks=tuple(
-                            getattr(engine.Deck, name) for name in config.decks
-                        ),
-                        **env_options,
-                    )
+                    evaluation = evaluate_current()
                     eval_seconds = perf_counter() - eval_started
                     write_evaluation_metrics(writer, completed, evaluation)
+                    freshly_evaluated = True
+                snapshot = checkpoints.snapshot_due(completed)
+                if freshly_evaluated or snapshot or rehearsal_due:
                     save_started = perf_counter()
-                    save_checkpoint(
-                        config.checkpoint_path,
+                    checkpoints.save(
                         model,
                         optimizer,
                         completed,
                         evaluation,
-                        config,
+                        freshly_evaluated=freshly_evaluated,
+                        snapshot=snapshot,
+                        hand_rehearsal_state=rehearsal.state_dict()
+                        if rehearsal
+                        else None,
                     )
                     save_seconds = perf_counter() - save_started
                     save_needed = False
                 total_seconds = perf_counter() - iteration_started
-                iteration_seconds += total_seconds
                 summary = write_iteration_metrics(
                     writer,
                     completed,
@@ -126,37 +267,56 @@ def train(config):
                     total_seconds=total_seconds,
                 )
                 print(format_iteration_summary(completed, summary), flush=True)
+                if freshly_evaluated:
+                    print(
+                        format_evaluation_summary(
+                            completed,
+                            evaluation,
+                            config.evaluation_seed,
+                            checkpoints.best_evaluation,
+                        ),
+                        flush=True,
+                    )
+                if progress_callback is not None:
+                    progress_callback(
+                        completed, evaluation, checkpoints.best_evaluation, summary
+                    )
         except KeyboardInterrupt:
             print("Training interrupted; saving current state")
         finally:
             if save_needed:
                 save_started = perf_counter()
-                save_checkpoint(
-                    config.checkpoint_path,
+                checkpoints.save(
                     model,
                     optimizer,
                     completed,
                     evaluation,
-                    config,
+                    hand_rehearsal_state=rehearsal.state_dict() if rehearsal else None,
                 )
                 final_save_seconds = perf_counter() - save_started
             writer.add_scalar(
                 "timing/final_save_seconds", final_save_seconds, completed
             )
     run_seconds = perf_counter() - run_started
-    other_seconds = run_seconds - setup_seconds - iteration_seconds - final_save_seconds
     print(
-        f"Train call | Setup: {setup_seconds:.2f}s | "
-        f"Iterations: {iteration_seconds:.2f}s | Final save: {final_save_seconds:.2f}s | "
-        f"Other (logging/shutdown/partial): {other_seconds:.2f}s | "
-        f"Total: {run_seconds:.2f}s (excludes process startup and this summary)",
+        f"Train call | Total: {run_seconds:.2f}s (excludes process startup and this summary)",
         flush=True,
     )
     return model
 
 
 def main():
-    train(TrainingConfig.from_env())
+    parser = argparse.ArgumentParser(description="Train the Balatro PPO policy")
+    parser.add_argument(
+        "--resume-latest",
+        action="store_true",
+        help="resume output weights/optimizer and finish the originally configured update budget",
+    )
+    args = parser.parse_args()
+    config = TrainingConfig.from_env()
+    if args.resume_latest:
+        config = resume_latest_config(config)
+    train(config)
 
 
 if __name__ == "__main__":

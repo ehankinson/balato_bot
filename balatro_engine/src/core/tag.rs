@@ -13,7 +13,7 @@ struct TaggedJoker {
 }
 
 /// Tags earned by skipping blinds and the effects waiting for a later phase.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct TagState {
     pending: Vec<SkipTag>,
     shop_jokers: Vec<TaggedJoker>,

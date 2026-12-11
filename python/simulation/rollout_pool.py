@@ -8,18 +8,18 @@ from multiprocessing import get_context
 import torch
 
 import balatro_engine as engine
-from simulation.policy import GamePolicy
+from simulation.agent import PairedPolicy
 from simulation.rollout import collect_runs
 
 _worker_policy = None
 
 
 def _initialize_worker(model_config, limits):
-    global _worker_poliyc
+    global _worker_policy
     # The parent owns interruption and shuts workers down through the pool.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     torch.set_num_threads(1)
-    _worker_policy = GamePolicy(model_config, limits).eval()
+    _worker_policy = PairedPolicy(model_config, limits).eval()
 
 
 def _collect(
@@ -32,7 +32,10 @@ def _collect(
     batch_size,
     max_consecutive_rejections,
     rewards,
-    stop_at_ante_eight,
+    stop_after_ante,
+    small_blind_only,
+    boss_dataset,
+    boss_abilities,
 ):
     torch.manual_seed(seed)
     return collect_runs(
@@ -44,7 +47,10 @@ def _collect(
         batch_size,
         max_consecutive_rejections,
         rewards,
-        stop_at_ante_eight=stop_at_ante_eight,
+        stop_after_ante=stop_after_ante,
+        small_blind_only=small_blind_only,
+        boss_dataset=boss_dataset,
+        boss_abilities=boss_abilities,
     )
 
 
@@ -58,7 +64,10 @@ def _collect_shard(
     batch_size,
     max_consecutive_rejections,
     rewards,
-    stop_at_ante_eight,
+    stop_after_ante,
+    small_blind_only,
+    boss_dataset,
+    boss_abilities,
 ):
     _worker_policy.load_state_dict(state_dict, strict=True)
     return _collect(
@@ -71,7 +80,10 @@ def _collect_shard(
         batch_size,
         max_consecutive_rejections,
         rewards,
-        stop_at_ante_eight,
+        stop_after_ante,
+        small_blind_only,
+        boss_dataset,
+        boss_abilities,
     )
 
 
@@ -120,7 +132,10 @@ class RolloutPool:
         rewards,
         seed,
         *,
-        stop_at_ante_eight=True,
+        stop_after_ante=1,
+        small_blind_only=False,
+        boss_dataset=None,
+        boss_abilities=False,
     ):
         """Shard contiguous games; shard i samples with torch seed ``seed + i``."""
         if self.workers == 1:
@@ -134,7 +149,10 @@ class RolloutPool:
                 batch_size,
                 max_consecutive_rejections,
                 rewards,
-                stop_at_ante_eight,
+                stop_after_ante,
+                small_blind_only,
+                boss_dataset,
+                boss_abilities,
             )
         if self._executor is None:
             raise RuntimeError("rollout pool is closed")
@@ -155,7 +173,10 @@ class RolloutPool:
                 batch_size,
                 max_consecutive_rejections,
                 rewards,
-                stop_at_ante_eight,
+                stop_after_ante,
+                small_blind_only,
+                boss_dataset,
+                boss_abilities,
             )
             for shard, (start, stop) in enumerate(itertools.pairwise(bounds))
         ]

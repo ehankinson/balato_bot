@@ -4,7 +4,10 @@ use crate::core::enums::{Consumable, Decks, Planet, Spectral, Tarot, Vouchers};
 use crate::core::game::GameState;
 use crate::core::joker::{Joker, UpdateEvent};
 use crate::core::joker_types::JokerKind;
-use crate::core::pack::{PackOpening, ShopPack, random_shop_pack, random_shop_playing_card};
+use crate::core::pack::{
+    BoosterPackKind, BoosterPackSize, PackOpening, ShopPack, random_shop_pack,
+    random_shop_playing_card,
+};
 use chacha20::ChaCha12Rng;
 use rand::prelude::{IndexedRandom, RngExt};
 
@@ -131,6 +134,7 @@ impl ShopItem {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ShopState {
     pub(crate) voucher: Option<ShopVoucher>,
     pub(crate) extra_vouchers: Vec<ShopVoucher>,
@@ -142,6 +146,7 @@ pub(crate) struct ShopState {
     pub(crate) offer_weights: ShopOfferWeights,
     pub(crate) playing_card_edition_chance: u8,
     pub(crate) playing_card_enhancement_chance: u8,
+    first_shop: bool,
 }
 
 impl ShopState {
@@ -157,6 +162,7 @@ impl ShopState {
             offer_weights: ShopOfferWeights::BASE,
             playing_card_edition_chance: DEFAULT_PLAYING_CARD_EDITION_CHANCE,
             playing_card_enhancement_chance: DEFAULT_PLAYING_CARD_ENHANCEMENT_CHANCE,
+            first_shop: true,
         }
     }
 
@@ -206,9 +212,15 @@ impl ShopState {
 
     pub(crate) fn refresh_packs(&mut self, state: &mut GameState) {
         self.packs.clear();
-        for _ in 0..SHOP_PACK_SLOTS {
-            self.packs.push(random_shop_pack(state));
+        for slot in 0..SHOP_PACK_SLOTS {
+            let pack = if self.first_shop && slot == 0 {
+                ShopPack::new(BoosterPackKind::Buffoon, BoosterPackSize::Normal, 4)
+            } else {
+                random_shop_pack(state)
+            };
+            self.packs.push(pack);
         }
+        self.first_shop = false;
     }
 
     pub(crate) fn add_item(&mut self, item: ShopItem) {

@@ -1,8 +1,8 @@
+from simulation.agent import policy_optimizers
+from conftest import paired_fixture
 import numpy as np
 import pytest
 import torch
-
-import balatro_engine as engine
 from simulation.decoder import (
     Command,
     decode_action_batch,
@@ -15,6 +15,8 @@ from simulation.policy import GamePolicy, ModelConfig
 from simulation.ppo import update_policy
 from simulation.rollout import collect_episode, collect_episodes, collect_runs
 from simulation.training_config import TrainingConfig
+
+import balatro_engine as engine
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -242,7 +244,7 @@ def test_reorder_preferring_greedy_batch_rollout_progresses_and_stops():
         decks=[engine.Deck.Red, engine.Deck.Painted, engine.Deck.Magic],
         horizon=60,
     )
-    episodes = collect_episodes(model, env, stochastic=False)
+    episodes = collect_episodes(paired_fixture(model), env, stochastic=False)
     assert not env.active.any()
     for episode in episodes:
         assert episode.end_reason in {"loss", "win", "horizon"}
@@ -352,9 +354,9 @@ def test_batch_and_single_greedy_rollouts_match_across_full_game_phases():
     model = baseline()
     decks = [engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted]
     env = BatchEnv([0, 1, 3], decks=decks, horizon=40)
-    actual = collect_episodes(model, env, stochastic=False)
+    actual = collect_episodes(paired_fixture(model), env, stochastic=False)
     singles = [
-        collect_episode(model, GameEnv(horizon=40, deck=deck), seed, stochastic=False)
+        collect_episode(paired_fixture(model), GameEnv(horizon=40, deck=deck), seed, stochastic=False)
         for seed, deck in zip([0, 1, 3], decks)
     ]
     for left, right in zip(actual, singles):
@@ -383,7 +385,7 @@ def test_finished_slots_are_idle_until_explicit_reset_and_snapshots_survive():
     torch.manual_seed(55)
     model = reorder_preferring_policy()
     env = BatchEnv([0, 1], horizon=2)
-    episodes = collect_episodes(model, env, stochastic=False)
+    episodes = collect_episodes(paired_fixture(model), env, stochastic=False)
     assert all(
         [step.trace.command.kind for step in episode.transitions] == [0, 16]
         for episode in episodes
@@ -441,14 +443,14 @@ class WinningBatch:
 
 
 def test_winning_batch_slot_stops_and_zero_bootstraps_while_other_slots_continue():
-    env = BatchEnv([0, 1], horizon=3)
+    env = BatchEnv([0, 1], horizon=3, stop_after_ante=8)
     env.games = WinningBatch(env.games)
-    episodes = collect_episodes(baseline(), env, stochastic=False)
+    episodes = collect_episodes(paired_fixture(baseline()), env, stochastic=False)
     won, cutoff = episodes
     assert won.end_reason == "win" and won.accepted_commands == 1
     assert len(won.transitions) == 1 and won.bootstrap_value == 0
     assert won.transitions[-1].terminated and not won.transitions[-1].truncated
-    assert won.transitions[-1].reward == pytest.approx(250.0)
+    assert won.transitions[-1].reward == pytest.approx(0.0)
     assert won.final_observation["run.flags"][1]
     assert not won.final_observation["run.flags"][0]
     assert cutoff.end_reason == "horizon" and cutoff.accepted_commands == 3
@@ -460,11 +462,11 @@ def test_winning_batch_slot_stops_and_zero_bootstraps_while_other_slots_continue
 def test_endless_batch_keeps_winning_slot_active_and_counts_milestone_once():
     torch.manual_seed(17)
     policy = baseline()
-    env = BatchEnv([0, 1], horizon=3, stop_at_ante_eight=False)
+    env = BatchEnv([0, 1], horizon=3, stop_after_ante=0)
     env.games = WinningBatch(env.games)
-    won, other = collect_episodes(policy, env, stochastic=False)
+    won, other = collect_episodes(paired_fixture(policy), env, stochastic=False)
     assert won.ante_eight_cleared and not other.ante_eight_cleared
-    assert won.transitions[0].reward == 250.0
+    assert won.transitions[0].reward == 0.0
     for episode in (won, other):
         assert episode.end_reason == "horizon" and episode.accepted_commands == 3
         assert not any(step.terminated for step in episode.transitions)
@@ -472,11 +474,11 @@ def test_endless_batch_keeps_winning_slot_active_and_counts_milestone_once():
         with torch.no_grad():
             expected = float(policy([episode.final_observation]).value[0])
         assert episode.bootstrap_value == pytest.approx(expected)
-    assert sum(step.reward for step in won.transitions) == 250.0
+    assert sum(step.reward for step in won.transitions) == 0.0
     assert not env.active.any()
     env.reset([0], [2])
     assert env.active.tolist() == [True, False]
-    assert env.states[0].stop_at_ante_eight is False
+    assert env.states[0].stop_after_ante == 0
     result = env.step(pack_commands([Command(0, source=0), None])).results[0]
     assert not result.terminated and not result.truncated
 
@@ -505,7 +507,7 @@ def test_uncertain_rejections_keep_traces_while_other_slots_continue():
     model = baseline()
     env = BatchEnv([0, 1], horizon=3, max_consecutive_rejections=2)
     env.games = UncertainRejection(env.games)
-    episodes = collect_episodes(model, env, stochastic=False)
+    episodes = collect_episodes(paired_fixture(model), env, stochastic=False)
     assert episodes[0].end_reason == "rejection_limit"
     assert episodes[0].accepted_commands == 0
     assert len(episodes[0].transitions) == 2
@@ -542,7 +544,7 @@ def test_batch_rollouts_feed_a_finite_training_update_and_have_bounded_chunks(de
     torch.manual_seed(41)
     model = GamePolicy(ModelConfig(16, 2, 1)).to(device)
     episodes = collect_runs(
-        model,
+        paired_fixture(model),
         [0, 1, 2],
         [engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted],
         [engine.Stake.White] * 3,
@@ -550,9 +552,10 @@ def test_batch_rollouts_feed_a_finite_training_update_and_have_bounded_chunks(de
         batch_size=2,
     )
     assert len(episodes) == 3
+    pair = paired_fixture(model)
     metrics = update_policy(
-        model,
-        torch.optim.Adam(model.parameters()),
+        pair,
+        policy_optimizers(pair, 1e-3),
         episodes,
         TrainingConfig(ppo_epochs=1, minibatch_size=2),
     )

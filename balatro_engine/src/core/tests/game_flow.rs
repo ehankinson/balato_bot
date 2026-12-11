@@ -32,6 +32,7 @@ fn new_red_white_game_starts_with_a_complete_deck_and_blind_selector() {
     assert_eq!(card_ids.len(), 52);
 
     assert_eq!(state.blind.stake, Stakes::White);
+    assert_eq!(state.money, 4);
     assert_eq!(state.blind.hands_per_blind, 4);
     assert_eq!(state.blind.discards_per_blind, 4);
     assert_eq!(state.blind.hands_remaining, 4);
@@ -61,6 +62,29 @@ fn new_game_waits_at_blind_selection_before_dealing_cards() {
         game.state().blind_selector.boss().kind,
         BlindKind::Boss(_)
     ));
+}
+
+#[test]
+fn first_blind_pays_for_unused_hands_before_buying_the_guaranteed_buffoon_pack() {
+    for (hands_before_play, expected_money) in [(4, 10), (1, 7)] {
+        let mut game = Game::new(12345);
+        game.apply_action(GameAction::SelectBlind(BlindKind::Small))
+            .unwrap();
+        game.state.blind.score_requirement = 1;
+        game.state.blind.hands_remaining = hands_before_play;
+        assert_eq!(
+            game.apply_action(GameAction::PlayCards(vec![0, 1, 2, 3, 4])),
+            Ok(DecisionPoint::Shop)
+        );
+        assert_eq!(game.state.blind.hands_remaining, hands_before_play - 1);
+        // Start with $4, earn the $3 Small Blind reward, plus $1 per unused hand.
+        assert_eq!(game.state.money, expected_money);
+        assert_eq!(game.shop().unwrap().packs[0].kind, BoosterPackKind::Buffoon);
+        game.apply_action(GameAction::BuyPack(0)).unwrap();
+        assert_eq!(game.state.money, expected_money - 4);
+        game.apply_action(GameAction::SkipPack).unwrap();
+        assert_eq!(game.state.money, expected_money - 4);
+    }
 }
 
 #[test]

@@ -176,7 +176,8 @@ fn playing_observation_exposes_public_score_history_and_zero_valued_properties()
     assert!(before.hand.visible.iter().all(|visible| *visible));
     assert_eq!(before.run.counts[8..11], [44, 8, 0]);
     assert!(!before.run.visible[3]);
-    assert!(before.blind_offers.present.iter().all(|present| !present));
+    assert!(before.blind_offers.present.iter().all(|present| *present));
+    assert_eq!(before.blind_offers.flags, [[false; 2]; 3]);
     game.apply_action(GameAction::PlayCards(vec![0])).unwrap();
     let after = game.observe().unwrap();
     assert_eq!(after.blind.counts[..4], [3, 4, 1, 0]);
@@ -191,6 +192,68 @@ fn playing_observation_exposes_public_score_history_and_zero_valued_properties()
         "old observations stay independently owned"
     );
     assert_eq!(before.blind.num[0], 0.0);
+}
+
+#[test]
+fn ante_previews_stay_visible_during_play_shops_and_packs_without_enabling_selection() {
+    let mut game = Game::new(526);
+    let initial = game.observe().unwrap();
+    game.apply_action(GameAction::SelectBlind(BlindKind::Small))
+        .unwrap();
+    let mut observations = vec![game.observe().unwrap()];
+    game.state.blind.score_requirement = 1;
+    game.apply_action(GameAction::PlayCards(vec![0, 1, 2, 3, 4]))
+        .unwrap();
+    observations.push(game.observe().unwrap());
+    game.apply_action(GameAction::BuyPack(0)).unwrap();
+    observations.push(game.observe().unwrap());
+    game.apply_action(GameAction::SkipPack).unwrap();
+    observations.push(game.observe().unwrap());
+    for observation in observations {
+        all_shapes(&observation);
+        assert_eq!(observation.blind_offers.cat, initial.blind_offers.cat);
+        assert_eq!(observation.blind_offers.num, initial.blind_offers.num);
+        assert_eq!(
+            observation.blind_offers.visible,
+            initial.blind_offers.visible
+        );
+        assert!(
+            observation
+                .blind_offers
+                .present
+                .iter()
+                .all(|present| *present)
+        );
+        assert_eq!(observation.blind_offers.flags, [[false; 2]; 3]);
+        assert!(!observation.action_kinds[0] && !observation.action_kinds[1]);
+    }
+    game.apply_action(GameAction::LeaveShop).unwrap();
+    let next = game.observe().unwrap();
+    assert_eq!(next.blind_offers.cat, initial.blind_offers.cat);
+    assert_eq!(
+        next.blind_offers.flags,
+        [[false, false], [true, true], [false, false]]
+    );
+}
+
+#[test]
+fn ante_preview_keeps_the_current_boss_until_leaving_its_shop() {
+    let mut game = Game::new(527);
+    let initial = game.observe().unwrap();
+    game.blind_stage = BlindStage::Boss;
+    game.apply_action(GameAction::SelectBlind(game.available_blind()))
+        .unwrap();
+    game.state.blind.score_requirement = 1;
+    game.apply_action(GameAction::PlayCards(vec![0, 1, 2, 3, 4]))
+        .unwrap();
+    let shop = game.observe().unwrap();
+    assert_eq!(shop.run.counts[0], 1);
+    assert_eq!(shop.blind_offers.cat, initial.blind_offers.cat);
+    game.apply_action(GameAction::LeaveShop).unwrap();
+    let next = game.observe().unwrap();
+    assert_eq!(next.run.counts[0], 2);
+    assert_ne!(next.blind_offers.cat[2][1], initial.blind_offers.cat[2][1]);
+    assert_eq!(next.blind_offers.num[0][0], l(800.0));
 }
 
 #[test]
@@ -805,6 +868,13 @@ fn terminal_observation_preserves_public_inventory_and_clears_inactive_data() {
     assert_eq!(observation.blind.visible, [false; 14]);
     assert_eq!(observation.pack.visible, [false; 4]);
     assert_eq!(observation.shop.visible, [false]);
+    assert!(
+        observation
+            .blind_offers
+            .present
+            .iter()
+            .all(|present| !present)
+    );
 }
 
 #[test]

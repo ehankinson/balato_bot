@@ -1,5 +1,6 @@
 use crate::core::card::Card;
 
+#[derive(Clone)]
 pub struct Hand {
     cards: Vec<Card>,
 }

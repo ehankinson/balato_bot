@@ -590,9 +590,13 @@ fn blind_ids(kind: BlindKind) -> [i32; 2] {
 fn encode_blind_offers(game: &Game, observation: &mut Observation) -> Result<(), ObservationError> {
     let state = &game.state;
     let selector = state.blind_selector;
+    let selection = game.decision_point() == DecisionPoint::BlindSelection;
     for offer in [selector.small(), selector.big(), selector.boss()] {
         let mut row = Row::<3, 2, 2>::default();
-        if game.decision_point() == DecisionPoint::BlindSelection {
+        // The current ante's preview is already public at blind selection.
+        // Keep it available for planning during play, shops, and pack choices;
+        // preview visibility does not make an offer actionable in those phases.
+        if game.decision_point() != DecisionPoint::RunComplete {
             let [kind, boss] = blind_ids(offer.kind);
             row.cat = [kind, boss, offer.skip_tag.map_or(0, ids::skip_tag)];
             row.cat_visible = [true, offer.kind.is_boss(), offer.skip_tag.is_some()];
@@ -609,8 +613,8 @@ fn encode_blind_offers(game: &Game, observation: &mut Observation) -> Result<(),
             row.flags_visible.fill(true);
             row.present = true;
             row.flags = [
-                offer.kind == game.available_blind(),
-                offer.kind == game.available_blind() && !offer.kind.is_boss(),
+                selection && offer.kind == game.available_blind(),
+                selection && offer.kind == game.available_blind() && !offer.kind.is_boss(),
             ];
         }
         observation.blind_offers.push(row)?;

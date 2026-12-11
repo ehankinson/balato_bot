@@ -2,6 +2,8 @@ import statistics
 from dataclasses import asdict
 from math import isclose, isfinite
 
+from simulation.reward import cleared_blind_kind
+
 
 def _quartiles(values):
     if not values:
@@ -96,6 +98,8 @@ def write_iteration_metrics(
             not transition.accepted for transition in transitions
         ),
         "rollout/wins": sum(episode.end_reason == "win" for episode in episodes),
+        "rollout/win_rate": sum(episode.end_reason == "win" for episode in episodes)
+        / len(episodes),
         "rollout/losses": sum(episode.end_reason == "loss" for episode in episodes),
         "rollout/truncations": sum(
             episode.transitions[-1].truncated for episode in episodes
@@ -104,6 +108,22 @@ def write_iteration_metrics(
             episode.ante_eight_cleared for episode in episodes
         )
         / len(episodes),
+        "rollout/avoidable_discards": sum(
+            t.winning_hand_available and t.accepted and t.trace.command.kind == 3
+            for t in transitions
+        ),
+        "rollout/missed_winning_plays": sum(
+            t.winning_hand_available
+            and t.accepted
+            and t.trace.command.kind == 2
+            and cleared_blind_kind(t.observation, t.next_observation, t.accepted)
+            is None
+            for t in transitions
+        ),
+        "rollout/strong_hand_discards": sum(
+            t.strong_hand_available and t.accepted and t.trace.command.kind == 3
+            for t in transitions
+        ),
         "rollout/average_reward": sum(transition.reward for transition in transitions)
         / len(episodes),
         **{f"ppo/{key}": value for key, value in asdict(metrics).items()},
@@ -116,29 +136,17 @@ def write_iteration_metrics(
 
 def format_iteration_summary(iteration, summary):
     """Keep console output compact; detailed metrics remain in TensorBoard."""
-    death = (
-        f"{summary['rollout/death_blind_percent_median']:.1f}% of target"
-        if summary["rollout/death_blinds"]
-        else "N/A"
-    )
     return (
         f"Iteration {iteration} | "
         f"Games: {summary['rollout/episodes']} | "
         f"Avg ante: {summary['rollout/average_ante']:.2f} | "
         f"Avg round: {summary['rollout/average_round']:.2f} | "
-        f"Truncated: {summary['rollout/truncations']} | "
-        f"Ante 8: {summary['rollout/ante_eight_rate']:.1%} | "
+        f"Success: {summary['rollout/win_rate']:.1%} | "
         f"Avg reward: {summary['rollout/average_reward']:.2f} | "
-        f"Death blind: {death} | "
         f"Cleared blinds: {summary['rollout/cleared_blinds']} | "
         f"Actions/s: {summary['rollout/actions_per_second']:.1f} | "
-        f"Valid: {summary['rollout/valid_action_rate']:.1%} | "
         f"Rejected: {summary['rollout/rejected_attempts']} | "
         f"Avg actions/game: {summary['rollout/average_actions']:.1f} | "
-        f"Rollout: {summary['rollout/seconds']:.2f}s | "
-        f"Train: {summary['timing/train_seconds']:.2f}s | "
-        f"Eval: {summary['timing/eval_seconds']:.2f}s | "
-        f"Save: {summary['timing/save_seconds']:.2f}s | "
         f"Total: {summary['timing/total_seconds']:.2f}s | "
         f"PPO updates: {summary['ppo/update_count']}"
     )
@@ -147,4 +155,17 @@ def format_iteration_summary(iteration, summary):
 def write_evaluation_metrics(writer, iteration, evaluation):
     for name, value in asdict(evaluation).items():
         writer.add_scalar(f"evaluation/{name}", value, iteration)
+    writer.add_scalar("evaluation/win_rate", evaluation.win_rate, iteration)
     writer.flush()
+
+
+def format_evaluation_summary(iteration, evaluation, seed, best=None):
+    wins = evaluation.episodes - evaluation.losses - evaluation.truncations
+    best_text = f"{best.win_rate:.1%}" if best is not None else "N/A"
+    return (
+        f"Evaluation | Iteration: {iteration} | Games: {evaluation.episodes} | "
+        f"Success: {evaluation.win_rate:.1%} ({wins}/{evaluation.episodes}) | "
+        f"Ante 1 cleared: {evaluation.ante1_clear_rate:.1%} | "
+        f"Losses: {evaluation.losses} | Cutoffs: {evaluation.truncations} | "
+        f"Seed: {seed} | Actions: deterministic | Best: {best_text}"
+    )

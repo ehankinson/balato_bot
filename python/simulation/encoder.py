@@ -1,4 +1,8 @@
-"""Schema-v1 tensor adapter. Counts get log1p; Rust float features stay as encoded."""
+"""Schema-v1 tensor adapter. Counts get log1p; Rust floats stay encoded.
+
+Current-ante blind previews remain present during all active phases; their flags
+only mark offers as selectable/skippable at the blind-selection boundary.
+"""
 
 from dataclasses import dataclass
 

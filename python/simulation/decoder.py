@@ -1,6 +1,6 @@
 """Conditional PyTorch distributions, with Rust masks saved for exact replay."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 import torch
@@ -90,6 +90,7 @@ class Choice:
     mask: np.ndarray
     prefix: tuple[int, ...] = ()
     source_known: np.ndarray | None = None
+    candidates: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,54 @@ class ActionTrace:
     command: Command
     choices: tuple[Choice, ...]
     source_known: bool
+
+    def to_state(self):
+        """Tensor/primitive payload suitable for weights-only checkpoint loading."""
+        return {
+            "command": asdict(self.command),
+            "source_known": self.source_known,
+            "choices": [
+                {
+                    "stage": c.stage,
+                    "collection": c.collection,
+                    "selected": c.selected,
+                    "mask": torch.from_numpy(c.mask.copy()),
+                    "prefix": c.prefix,
+                    "candidates": c.candidates,
+                    "source_known": None
+                    if c.source_known is None
+                    else torch.from_numpy(c.source_known.copy()),
+                }
+                for c in self.choices
+            ],
+        }
+
+    @classmethod
+    def from_state(cls, state):
+        command = state["command"]
+        return cls(
+            Command(
+                command["kind"],
+                command["source"],
+                None if command["targets"] is None else tuple(command["targets"]),
+                None if command["order"] is None else tuple(command["order"]),
+            ),
+            tuple(
+                Choice(
+                    c["stage"],
+                    c["collection"],
+                    c["selected"],
+                    _snapshot(c["mask"].numpy()),
+                    tuple(c["prefix"]),
+                    None
+                    if c["source_known"] is None
+                    else _snapshot(c["source_known"].numpy()),
+                    tuple(tuple(t) for t in c.get("candidates", ())),
+                )
+                for c in state["choices"]
+            ),
+            state["source_known"],
+        )
 
 
 @dataclass
@@ -145,6 +194,22 @@ def decode_action(model, output, game, observation, stochastic=True, game_index=
     kind = choose(
         "kind", "", output.action_logits[game_index], action_kind_mask(observation)
     )
+    if kind == 2 and model.hand_head is not None:
+        from simulation.hand_ranking import legal_hand_targets
+
+        candidates = legal_hand_targets(game)
+        prediction = model.hand_head(output, [candidates], slots=[game_index])[0]
+        prediction.check_finite()
+        selected = choose(
+            "hand", "hand", prediction.logits, np.ones(len(candidates), dtype=bool)
+        )
+        choices[-1] = replace(choices[-1], candidates=candidates)
+        command = Command(2, targets=candidates[selected])
+        return DecodedAction(
+            ActionTrace(command, tuple(choices), True),
+            torch.stack(log_probs).sum(),
+            torch.stack(entropies).sum(),
+        )
     query = model.query(output, game_index, kind)
     action = ACTIONS[kind]
     constraint = game.action_constraints(action)
@@ -263,13 +328,36 @@ def evaluate_actions(model, output, traces):
         for slot, trace in enumerate(traces):
             if depth < len(trace.choices):
                 choice = trace.choices[depth]
-                if choice.stage not in {"source", "selection"}:
+                if choice.stage not in {"source", "selection", "hand"}:
                     raise ValueError("unexpected conditional choice stage")
                 groups.setdefault((choice.stage, choice.collection), []).append(slot)
         step_logs = output.value.new_zeros(count)
         step_entropies = output.value.new_zeros(count)
         for (stage, collection), slots in groups.items():
             choices = [traces[slot].choices[depth] for slot in slots]
+            if stage == "hand":
+                if model.hand_head is None or any(
+                    traces[slot].command.kind != 2
+                    or depth != 1
+                    or len(traces[slot].choices) != 2
+                    or not 0 <= choice.selected < len(choice.candidates)
+                    or choice.candidates[choice.selected]
+                    != traces[slot].command.targets
+                    for slot, choice in zip(slots, choices)
+                ):
+                    raise ValueError("invalid recorded hand choice")
+                predictions = model.hand_head(
+                    output, [choice.candidates for choice in choices], slots=slots
+                )
+                lengths = [len(choice.candidates) for choice in choices]
+                logits = torch.nn.utils.rnn.pad_sequence(
+                    [prediction.logits for prediction in predictions], batch_first=True
+                )
+                logs, entropies = _replay_distribution(logits, choices, lengths)
+                indices = torch.tensor(slots, device=device)
+                step_logs = step_logs.index_copy(0, indices, logs)
+                step_entropies = step_entropies.index_copy(0, indices, entropies)
+                continue
             lengths = [output.lengths[slot][collection] for slot in slots]
             width = max(lengths)
             indices = torch.tensor(slots, device=device)
@@ -320,6 +408,37 @@ class BatchDecoded:
     traces: tuple[ActionTrace | None, ...]
     log_probs: torch.Tensor
     entropies: torch.Tensor
+
+
+def decode_agent_batch(agent, games, observations, active, stochastic=True):
+    """Decode each active slot with its owner; inactive slots never enter a policy."""
+    from simulation.agent import ROLES, decision_owner
+
+    count = len(observations)
+    device = next(agent.parameters()).device
+    logs = torch.zeros(count, device=device)
+    entropy = torch.zeros(count, device=device)
+    values = torch.zeros(count, device=device)
+    traces = [None] * count
+    for role in ROLES:
+        mask = np.array([
+            bool(active[i]) and decision_owner(obs) == role
+            for i, obs in enumerate(observations)
+        ], dtype=np.bool_)
+        slots = np.flatnonzero(mask)
+        if not len(slots):
+            continue
+        policy = agent.policies[role]
+        output = policy([observations[i] for i in slots]).expand(slots, count)
+        decoded = decode_action_batch(policy, output, games, observations, mask, stochastic)
+        index = torch.tensor(slots, device=device)
+        logs = logs.index_copy(0, index, decoded.log_probs[index])
+        entropy = entropy.index_copy(0, index, decoded.entropies[index])
+        values = values.index_copy(0, index, output.value[index])
+        for i in slots:
+            traces[i] = decoded.traces[i]
+    commands = pack_commands([trace.command if trace else None for trace in traces])
+    return BatchDecoded(commands, tuple(traces), logs, entropy), values
 
 
 def pack_commands(commands):
@@ -450,8 +569,51 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
         )
         constraints = games.constraints(kinds, sources, prefixes)
     permutation = constraints["permutation_collection"][:, 0]
-    targeted = active & (
-        (permutation != 0) | (constraints["target_collection"][:, 0] != 0)
+    guided = (
+        active & (kinds == 2)
+        if model.hand_head is not None
+        else np.zeros(n, dtype=np.bool_)
+    )
+    guided_selections = {}
+    if guided.any():
+        from simulation.hand_ranking import hand_targets_from_constraints
+
+        slots = np.flatnonzero(guided).tolist()
+        candidates = [
+            hand_targets_from_constraints(
+                {
+                    key: constraints[key][index]
+                    for key in ("target_mask", "required_targets", "count_mask")
+                }
+            )
+            for index in slots
+        ]
+        predictions = model.hand_head(output, candidates, slots=slots)
+        width = max(len(c) for c in candidates)
+        logits = output.state.new_zeros((n, width))
+        mask = np.zeros((n, width), dtype=bool)
+        mask[~guided, 0] = True
+        for slot, prediction, selections in zip(slots, predictions, candidates):
+            prediction.check_finite()
+            logits[slot, : len(selections)] = prediction.logits
+            mask[slot, : len(selections)] = True
+        _, selected = sample(logits, mask, guided)
+        for slot, selections in zip(slots, candidates):
+            index = int(selected[slot])
+            guided_selections[slot] = selections[index]
+            choices[slot].append(
+                Choice(
+                    "hand",
+                    "hand",
+                    index,
+                    _snapshot(mask[slot, : len(selections)]),
+                    candidates=selections,
+                )
+            )
+    targeted = (
+        active
+        & ((permutation != 0) | (constraints["target_collection"][:, 0] != 0))
+        & ~guided
     )
     ordered = constraints["ordered"][:, 0].copy()
     target_collections = [
@@ -527,7 +689,9 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
             traces.append(None)
             continue
         source = int(sources[index]) if has_source[index] else None
-        if targeted[index]:
+        if guided[index]:
+            command = Command(2, targets=guided_selections[index])
+        elif targeted[index]:
             selection = tuple(
                 sequences[index] if ordered[index] else sorted(sequences[index])
             )

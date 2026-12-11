@@ -1,3 +1,4 @@
+from conftest import paired_fixture
 import itertools
 from copy import deepcopy
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from simulation.encoder import (
     tensor_observations,
 )
 from simulation.policy import GamePolicy, ModelConfig
-from simulation.ppo import compute_gae, update_policy
+from simulation.ppo import compute_gae, update_specialist
 from simulation.reward import transition_reward
 from simulation.rollout import Episode
 from simulation.training_config import TrainingConfig
@@ -482,7 +483,7 @@ def test_chunked_ppo_update_matches_the_unchunked_update():
 
     base = model()
     episodes = collect_runs(
-        base,
+        paired_fixture(base),
         [0, 1, 2, 3],
         [engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted, engine.Deck.Red],
         [engine.Stake.White] * 4,
@@ -501,7 +502,7 @@ def test_chunked_ppo_update_matches_the_unchunked_update():
         # SGD keeps float noise in near-zero gradients from being amplified by Adam.
         optimizer = torch.optim.SGD(policy.parameters(), lr=config.learning_rate)
         torch.manual_seed(11)
-        metrics = update_policy(policy, optimizer, episodes, config)
+        metrics = update_specialist(policy, optimizer, *compute_gae(episodes, config.gamma, config.gae_lambda), config)
         return policy, metrics
 
     unchunked, expected = update(ResourceLimits())

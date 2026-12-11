@@ -8,3 +8,8 @@ python/runs/
 python/tmp/*
 !python/tmp/.gitkeep
 tmp/
+
+# Local training profiles and generated experiment reports
+.env.*
+!.env.example
+/balatro_engine/benchmarks/ppo_*.json

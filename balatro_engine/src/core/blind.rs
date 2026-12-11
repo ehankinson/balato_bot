@@ -226,6 +226,7 @@ impl BlindKind {
 ///
 /// The per-blind hand and discard limits persist between blind transitions;
 /// the remaining counters are reset from them when a new blind begins.
+#[derive(Clone)]
 pub(crate) struct BlindState {
     pub(crate) kind: BlindKind,
     pub(crate) stake: Stakes,

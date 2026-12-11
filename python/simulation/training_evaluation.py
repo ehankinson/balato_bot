@@ -1,15 +1,18 @@
 import os
-from dataclasses import asdict, dataclass
+import shutil
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import torch
 
 import balatro_engine as engine
 from simulation.encoder import SCHEMA_VERSION, ResourceLimits
-from simulation.policy import GamePolicy, ModelConfig
+from simulation.policy import ModelConfig
+from simulation.agent import PairedPolicy, ROLES
 from simulation.rollout import collect_runs
+from simulation.reward import cleared_blind_kind
 
-ARCHITECTURE = "shared_attention_v1"
+ARCHITECTURE = "paired_shop_blind_v1"
 
 
 @dataclass(frozen=True)
@@ -20,6 +23,11 @@ class EvaluationMetrics:
     losses: int
     truncations: int
     rejected_attempts: int
+    ante1_clear_rate: float = 0.0
+
+    @property
+    def win_rate(self):
+        return (self.episodes - self.losses - self.truncations) / self.episodes
 
 
 def evaluate_model(
@@ -30,12 +38,15 @@ def evaluate_model(
     decks=(engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted),
     batch_size=16,
     stake=engine.Stake.White,
+    episode_callback=None,
     **env_options,
 ):
     if episodes <= 0:
         raise ValueError("evaluation episodes must be positive")
     if not decks:
         raise ValueError("evaluation deck mix cannot be empty")
+    if env_options.get("boss_dataset"):
+        env_options["boss_split"] = "evaluation"
     seeds = [seed + index for index in range(episodes)]
     results = collect_runs(
         model,
@@ -47,6 +58,8 @@ def evaluate_model(
         stochastic=False,
         **env_options,
     )
+    if episode_callback is not None:
+        episode_callback(results)
     return EvaluationMetrics(
         episodes,
         sum(result.ante_eight_cleared for result in results) / episodes,
@@ -59,6 +72,15 @@ def evaluate_model(
             for result in results
             for transition in result.transitions
         ),
+        sum(
+            any(
+                int(t.observation["run.counts"][0]) == 1
+                and cleared_blind_kind(t.observation, t.next_observation, t.accepted) == 2
+                for t in result.transitions
+            )
+            for result in results
+        )
+        / episodes,
     )
 
 
@@ -66,6 +88,9 @@ def evaluate_model(
 class CheckpointState:
     iterations_completed: int
     evaluation: EvaluationMetrics | None
+    best_evaluation: EvaluationMetrics | None
+    training_config: dict
+    hand_rehearsal_state: dict | None = None
 
 
 def _read_checkpoint(path, device):
@@ -83,12 +108,23 @@ def _read_checkpoint(path, device):
         or not required.issubset(checkpoint)
     ):
         raise ValueError(
-            "incompatible checkpoint: requires schema 1 and shared_attention_v1; old blind weights cannot be loaded"
+            "incompatible checkpoint: requires schema 1 and paired_shop_blind_v1; start fresh or explicitly convert an archive"
         )
     return checkpoint
 
 
-def save_checkpoint(path, model, optimizer, iterations_completed, evaluation, config):
+def save_checkpoint(
+    path,
+    model,
+    optimizer,
+    iterations_completed,
+    evaluation,
+    config,
+    *,
+    best_evaluation=None,
+    practice_state=None,
+    hand_rehearsal_state=None,
+):
     path = Path(path).absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -102,20 +138,104 @@ def save_checkpoint(path, model, optimizer, iterations_completed, evaluation, co
             "state_dict": {
                 key: value.detach().cpu() for key, value in model.state_dict().items()
             },
-            "optimizer_state_dict": optimizer.state_dict(),
+            "optimizer_state_dict": {
+                role: optimizer[role].state_dict() for role in ROLES
+            },
             "iterations_completed": iterations_completed,
             "evaluation": asdict(evaluation) if evaluation else None,
+            "best_evaluation": asdict(best_evaluation) if best_evaluation else None,
+            "practice": practice_state,
+            "hand_rehearsal": hand_rehearsal_state,
         },
         temporary,
     )
     os.replace(temporary, path)
 
 
+class CheckpointHistory:
+    """Save latest weights, historical snapshots, and fresh evaluation winners."""
+
+    def __init__(self, config, best_evaluation=None):
+        self.config = config
+        self.path = Path(config.checkpoint_path)
+        self.best_path = self.path.with_name(f"{self.path.stem}.best{self.path.suffix}")
+        self.best_evaluation = best_evaluation
+
+    def snapshot_due(self, iteration):
+        interval = self.config.checkpoint_interval
+        return interval > 0 and iteration % interval == 0
+
+    def save(
+        self,
+        model,
+        optimizer,
+        iteration,
+        evaluation,
+        *,
+        freshly_evaluated=False,
+        snapshot=False,
+        hand_rehearsal_state=None,
+    ):
+        if freshly_evaluated and evaluation is None:
+            raise ValueError(
+                "a fresh evaluation is required to select a best checkpoint"
+            )
+        improved = (
+            self.config.save_best_checkpoint
+            and freshly_evaluated
+            and (
+                self.best_evaluation is None
+                or evaluation.win_rate > self.best_evaluation.win_rate
+            )
+        )
+        if improved:
+            save_checkpoint(
+                self.best_path,
+                model,
+                optimizer,
+                iteration,
+                evaluation,
+                self.config,
+                best_evaluation=evaluation,
+                hand_rehearsal_state=hand_rehearsal_state,
+            )
+            # Update only after the atomic best-file write succeeds. A later
+            # snapshot/latest failure must not erase an already saved winner.
+            self.best_evaluation = evaluation
+        if snapshot:
+            path = (
+                self.path.parent
+                / "checkpoints"
+                / f"{self.path.stem}.iter_{iteration:06d}{self.path.suffix}"
+            )
+            save_checkpoint(
+                path,
+                model,
+                optimizer,
+                iteration,
+                evaluation,
+                self.config,
+                best_evaluation=self.best_evaluation,
+                hand_rehearsal_state=hand_rehearsal_state,
+            )
+        save_checkpoint(
+            self.path,
+            model,
+            optimizer,
+            iteration,
+            evaluation,
+            self.config,
+            best_evaluation=self.best_evaluation,
+            hand_rehearsal_state=hand_rehearsal_state,
+        )
+
+
 def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
     checkpoint = _read_checkpoint(path, next(model.parameters()).device)
-    if checkpoint["model_config"] != asdict(model.config) or checkpoint[
-        "resource_limits"
-    ] != asdict(model.limits):
+    if (
+        ModelConfig(**checkpoint["model_config"]) != model.config
+        or ResourceLimits(**checkpoint["resource_limits"]) != model.limits
+    ):
         raise ValueError(
             "checkpoint model configuration or resource limits do not match"
         )
@@ -124,23 +244,72 @@ def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
             raise ValueError("an optimizer is required to resume optimizer state")
         if "optimizer_state_dict" not in checkpoint:
             raise ValueError("checkpoint has no optimizer state")
+        if set(checkpoint["optimizer_state_dict"]) != set(ROLES):
+            raise ValueError("checkpoint must contain both shop and blind optimizer states")
     model.load_state_dict(checkpoint["state_dict"], strict=True)
     if load_optimizer:
-        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        for role in ROLES:
+            optimizer[role].load_state_dict(checkpoint["optimizer_state_dict"][role])
     return CheckpointState(
         checkpoint["iterations_completed"],
         EvaluationMetrics(**checkpoint["evaluation"])
         if checkpoint.get("evaluation")
         else None,
+        EvaluationMetrics(**checkpoint["best_evaluation"])
+        if checkpoint.get("best_evaluation")
+        else None,
+        checkpoint["training_config"],
+        checkpoint.get("hand_rehearsal"),
     )
 
 
 def load_policy(path, device="cpu"):
     checkpoint = _read_checkpoint(path, device)
-    model = GamePolicy(
+    model = PairedPolicy(
         ModelConfig(**checkpoint["model_config"]),
         ResourceLimits(**checkpoint["resource_limits"]),
     ).to(device)
     model.load_state_dict(checkpoint["state_dict"], strict=True)
     model.eval()
     return model
+
+
+def resume_latest_config(config):
+    """Resume an interrupted run without resetting weights or adding another full budget."""
+    path = Path(config.checkpoint_path)
+    latest = _read_checkpoint(path, "cpu")
+    start = (
+        _read_checkpoint(config.resume_checkpoint, "cpu")["iterations_completed"]
+        if config.resume_checkpoint
+        else 0
+    )
+    remaining = start + config.iterations - latest["iterations_completed"]
+    if remaining <= 0:
+        raise ValueError("the configured training run is already complete")
+    previous = latest["training_config"]
+    if any(
+        previous.get(name) != getattr(config, name)
+        for name in (
+            "evaluation_episodes",
+            "evaluation_seed",
+            "boss_dataset",
+            "boss_abilities",
+        )
+    ):
+        best = path.with_name(f"{path.stem}.best{path.suffix}")
+        if best.exists():
+            record = _read_checkpoint(best, "cpu")
+            archive = (
+                path.parent
+                / "checkpoints"
+                / (
+                    f"{path.stem}.eval{previous.get('evaluation_episodes')}.iter_"
+                    f"{record['iterations_completed']:06d}.best{path.suffix}"
+                )
+            )
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            if not archive.exists():
+                shutil.copyfile(best, archive)
+    return replace(
+        config, resume_checkpoint=str(path), resume_optimizer=True, iterations=remaining
+    )

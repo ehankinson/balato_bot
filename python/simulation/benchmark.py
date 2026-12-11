@@ -1,4 +1,7 @@
-"""Reproducible continuous rollout benchmark with separate pipeline timings."""
+"""Specialist-network microbenchmark with separate pipeline timings.
+
+Use simulation.training_benchmark to measure the complete paired PPO path.
+"""
 
 import argparse
 import json
@@ -119,6 +122,8 @@ def benchmark_case(model, batch_size, iterations=32, warmup=4, seed=0):
                             result.error,
                             result.completed_blind_score,
                             result.completed_blind_target,
+                            result.winning_hand_available,
+                            result.strong_hand_available,
                         )
                     )
                 storage_seconds = perf_counter() - stage

@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from torch.optim import Adam
-
-from simulation.policy import GamePolicy, ModelConfig
+from simulation.policy import ModelConfig
+from simulation.agent import PairedPolicy, policy_optimizers
 from simulation.ppo import PPOUpdateMetrics
+from simulation.reward import RewardConfig
 from simulation.rollout import Episode
 from simulation.trainer import train
 from simulation.training_config import TrainingConfig
@@ -21,6 +21,7 @@ from simulation.training_logging import (
     format_iteration_summary,
     write_iteration_metrics,
 )
+from torch.optim import Adam
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -38,58 +39,64 @@ def test_default_objective_is_undiscounted_without_an_accepted_action_cost(
     for name in (
         "GAMMA",
         "GAE_LAMBDA",
-        "STOP_AT_ANTE_EIGHT",
-        "REWARDS_CLEARED_BLIND",
-        "REWARDS_ANTE_EIGHT",
-        "REWARDS_LOSS",
-        "REWARDS_REJECTED_ATTEMPT",
+        "STOP_AFTER_ANTE",
     ):
         monkeypatch.delenv(f"BALATRO_{name}", raising=False)
     config = TrainingConfig.from_env() if from_env else TrainingConfig()
     assert config.gamma == 1.0
     assert config.gae_lambda == 0.95
-    assert config.stop_at_ante_eight is True
+    assert config.stop_after_ante == 1
     assert asdict(config.rewards) == {
-        "cleared_blind": 10.0,
-        "ante_eight": 250.0,
+        "small_blind": 25.0,
+        "big_blind": 50.0,
+        "boss_blind": 75.0,
         "loss": -25.0,
         "rejected_attempt": -0.1,
+        "avoidable_discard": -15.0,
+        "missed_winning_play": -15.0,
+        "strong_hand_discard": 0.0,
+        "ante1_completion": None,
+        "joker_inventory": 0.0,
     }
 
 
-def test_configuration_uses_full_game_model_resource_and_reward_settings(monkeypatch):
+def test_configuration_uses_full_game_model_and_resource_settings(monkeypatch):
     monkeypatch.setenv("BALATRO_HORIZON", "37")
     monkeypatch.setenv("BALATRO_MODEL_WIDTH", "32")
     monkeypatch.setenv("BALATRO_LIMITS_MAX_COLLECTION_ROWS", "100")
-    monkeypatch.setenv("BALATRO_REWARDS_CLEARED_BLIND", "2.5")
-    monkeypatch.setenv("BALATRO_REWARDS_ANTE_EIGHT", "30")
-    monkeypatch.setenv("BALATRO_REWARDS_LOSS", "-30")
-    monkeypatch.setenv("BALATRO_REWARDS_REJECTED_ATTEMPT", "-0.2")
     monkeypatch.setenv("BALATRO_GAMMA", "0.9")
     monkeypatch.setenv("BALATRO_GAE_LAMBDA", "0.8")
     config = TrainingConfig.from_env()
     assert config.horizon == 37 and config.model.width == 32
     assert config.limits.max_collection_rows == 100
-    assert config.rewards.cleared_blind == 2.5
-    assert config.rewards.ante_eight == 30
-    assert config.rewards.loss == -30
-    assert config.rewards.rejected_attempt == -0.2
+    assert config.rewards == RewardConfig()
     assert config.gamma == 0.9
     assert config.gae_lambda == 0.8
 
 
-@pytest.mark.parametrize(
-    "raw, expected", [("true", True), ("false", False), ("0", False)]
-)
+@pytest.mark.parametrize("raw", ["999", "not-a-number"])
+def test_environment_cannot_override_reward_file_defaults(monkeypatch, raw):
+    for name in RewardConfig.__dataclass_fields__:
+        monkeypatch.setenv(f"BALATRO_REWARDS_{name.upper()}", raw)
+    assert TrainingConfig.from_env().rewards == RewardConfig()
+
+
+@pytest.mark.parametrize("raw, expected", [("1", 1), ("3", 3), ("8", 8), ("0", 0)])
 def test_endless_setting_is_read_from_environment(monkeypatch, raw, expected):
-    monkeypatch.setenv("BALATRO_STOP_AT_ANTE_EIGHT", raw)
-    assert TrainingConfig.from_env().stop_at_ante_eight is expected
+    monkeypatch.setenv("BALATRO_STOP_AFTER_ANTE", raw)
+    assert TrainingConfig.from_env().stop_after_ante == expected
 
 
 @pytest.mark.parametrize(
     "options",
     [
         {"horizon": 0},
+        {"checkpoint_interval": -1},
+        {"checkpoint_interval": 1.5},
+        {"checkpoint_interval": True},
+        {"stop_after_ante": -1},
+        {"stop_after_ante": True},
+        {"stop_after_ante": 1.5},
         {"decks": ("fake",)},
         {"minibatch_size": 0},
         {"rollout_workers": 0},
@@ -104,9 +111,11 @@ def test_invalid_training_configuration_is_rejected(options):
 
 
 def test_checkpoint_round_trip_saves_the_entire_joint_model_and_configuration(tmp_path):
-    config = TrainingConfig(model=ModelConfig(16, 2, 1), stop_at_ante_eight=False)
-    model = GamePolicy(config.model, config.limits)
-    optimizer = Adam(model.parameters(), lr=config.learning_rate)
+    config = TrainingConfig(
+        model=ModelConfig(16, 2, 1), stop_after_ante=0, small_blind_only=True
+    )
+    model = PairedPolicy(config.model, config.limits)
+    optimizer = policy_optimizers(model, config.learning_rate)
     evaluation = EvaluationMetrics(2, 0, 1.5, 1, 1, 0)
     path = tmp_path / "policy.pt"
     expected = {
@@ -125,7 +134,8 @@ def test_checkpoint_round_trip_saves_the_entire_joint_model_and_configuration(tm
     contents = torch.load(path, weights_only=True)
     assert contents["schema_version"] == 1
     assert contents["training_config"]["horizon"] == 4096
-    assert contents["training_config"]["stop_at_ante_eight"] is False
+    assert contents["training_config"]["stop_after_ante"] == 0
+    assert contents["training_config"]["small_blind_only"] is True
     assert contents["training_config"]["gamma"] == 1.0
     assert contents["training_config"]["gae_lambda"] == 0.95
     assert contents["training_config"]["rewards"] == asdict(config.rewards)
@@ -137,9 +147,9 @@ def test_checkpoint_round_trip_saves_the_entire_joint_model_and_configuration(tm
 )
 def test_incompatible_checkpoint_rejection_precedes_weight_mutation(tmp_path, mismatch):
     config = TrainingConfig(model=ModelConfig(16, 2, 1))
-    model = GamePolicy(config.model)
+    model = PairedPolicy(config.model)
     path = tmp_path / "bad.pt"
-    save_checkpoint(path, model, Adam(model.parameters()), 0, None, config)
+    save_checkpoint(path, model, policy_optimizers(model, 1e-3), 0, None, config)
     checkpoint = torch.load(path, weights_only=True)
     if mismatch == "old":
         checkpoint = {
@@ -156,15 +166,15 @@ def test_incompatible_checkpoint_rejection_precedes_weight_mutation(tmp_path, mi
     else:
         checkpoint["resource_limits"]["max_tokens"] += 1
     torch.save(checkpoint, path)
-    before = model.action_head.weight.detach().clone()
+    before = model.policies["blind"].action_head.weight.detach().clone()
     with pytest.raises(ValueError, match="incompatible|do not match"):
         load_checkpoint(path, model)
-    torch.testing.assert_close(model.action_head.weight, before)
+    torch.testing.assert_close(model.policies["blind"].action_head.weight, before)
 
 
 def test_seeded_evaluation_is_repeatable_and_preserves_model_mode():
     torch.manual_seed(5)
-    model = GamePolicy(ModelConfig(16, 2, 1))
+    model = PairedPolicy(ModelConfig(16, 2, 1))
     model.train()
     left = evaluate_model(model, episodes=2, seed=10, horizon=4)
     right = evaluate_model(model, episodes=2, seed=10, horizon=4)
@@ -185,6 +195,10 @@ def test_metrics_distinguish_wins_losses_and_truncations(monkeypatch):
                     accepted=True,
                     truncated=reason == "horizon",
                     reward=reward,
+                    winning_hand_available=False,
+                    strong_hand_available=False,
+                    observation={"run.counts": [1, 0], "run.cat": [0]},
+                    next_observation={"run.counts": [1, 0]},
                     completed_blind_score=None,
                 )
             ],
@@ -196,6 +210,7 @@ def test_metrics_distinguish_wins_losses_and_truncations(monkeypatch):
     )
     evaluation = evaluate_model(None, episodes=3, seed=0, horizon=1)
     assert evaluation.ante_eight_rate == pytest.approx(1 / 3)
+    assert evaluation.win_rate == pytest.approx(1 / 3)
     assert evaluation.losses == 1 and evaluation.truncations == 1
     values = {}
     writer = SimpleNamespace(
@@ -213,6 +228,7 @@ def test_metrics_distinguish_wins_losses_and_truncations(monkeypatch):
         total_seconds=15.0,
     )
     assert summary["rollout/wins"] == 1
+    assert summary["rollout/win_rate"] == pytest.approx(1 / 3)
     assert summary["rollout/losses"] == 1
     assert summary["rollout/truncations"] == 1
     assert summary["rollout/ante_eight_rate"] == pytest.approx(1 / 3)
@@ -239,10 +255,13 @@ def test_endless_metrics_retain_ante_eight_milestone_after_episode_ends(
     episode = Episode(
         tuple(
             SimpleNamespace(
+                observation={"run.counts": [9, 24]},
                 next_observation={"run.flags": state, "run.counts": [9, 25]},
                 accepted=True,
                 truncated=index == 1 and not lost,
                 reward=0.0,
+                winning_hand_available=False,
+                strong_hand_available=False,
                 completed_blind_score=None,
             )
             for index, state in enumerate(flags)
@@ -254,13 +273,11 @@ def test_endless_metrics_retain_ante_eight_milestone_after_episode_ends(
     assert episode.ante_eight_cleared is reached
 
     def collect(*args, **kwargs):
-        assert kwargs["stop_at_ante_eight"] is False
+        assert kwargs["stop_after_ante"] == 0
         return [episode]
 
     monkeypatch.setattr("simulation.training_evaluation.collect_runs", collect)
-    evaluation = evaluate_model(
-        None, episodes=1, seed=0, horizon=2, stop_at_ante_eight=False
-    )
+    evaluation = evaluate_model(None, episodes=1, seed=0, horizon=2, stop_after_ante=0)
     assert evaluation.ante_eight_rate == float(reached)
     assert evaluation.losses == int(lost)
     assert evaluation.truncations == int(not lost)
@@ -280,19 +297,30 @@ def test_endless_metrics_retain_ante_eight_milestone_after_episode_ends(
     assert summary["rollout/losses"] == int(lost)
 
 
-@pytest.mark.parametrize("endless", [False, True])
-def test_evaluation_cli_selects_episode_objective(monkeypatch, endless, capsys):
+@pytest.mark.parametrize("target", [0, 1, 3, 8])
+@pytest.mark.parametrize("small_blind_only", [False, True])
+def test_evaluation_cli_selects_episode_objective(
+    monkeypatch, target, small_blind_only, capsys
+):
     import simulation.eval as eval_module
 
     monkeypatch.setattr(
-        "sys.argv", ["eval", "policy.pt", *(["--endless"] if endless else [])]
+        "sys.argv",
+        [
+            "eval",
+            "policy.pt",
+            "--stop-after-ante",
+            str(target),
+            *(["--small-blind-only"] if small_blind_only else []),
+        ],
     )
     model = object()
     monkeypatch.setattr(eval_module, "load_policy", lambda *args: model)
 
     def evaluate(actual_model, *args, **kwargs):
         assert actual_model is model
-        assert kwargs["stop_at_ante_eight"] is (not endless)
+        assert kwargs["stop_after_ante"] == target
+        assert kwargs["small_blind_only"] is small_blind_only
         return "evaluated"
 
     monkeypatch.setattr(eval_module, "evaluate_model", evaluate)
@@ -322,6 +350,8 @@ def test_progress_metrics_average_final_counters_per_game(
                     accepted=True,
                     truncated=index == 1,
                     reward=0.0,
+                    winning_hand_available=False,
+                    strong_hand_available=False,
                     completed_blind_score=None,
                 )
                 for _ in range(index + 1)
@@ -350,7 +380,7 @@ def test_progress_metrics_average_final_counters_per_game(
     line = format_iteration_summary(1, summary)
     assert f"Avg ante: {average_ante:.2f} | Avg round: {average_round:.2f}" in line
     assert "Wins:" not in line and "Losses:" not in line
-    assert "Ante 8:" in line
+    assert "Success:" in line
 
 
 @pytest.mark.parametrize(
@@ -429,6 +459,8 @@ def test_blind_outcome_logging_splits_cleared_and_death_blinds(
                     accepted=accepted,
                     truncated=reason == "horizon" and index == len(attempts) - 1,
                     reward=0.0,
+                    winning_hand_available=False,
+                    strong_hand_available=False,
                     completed_blind_score=score,
                     completed_blind_target=target,
                 )
@@ -463,7 +495,8 @@ def test_blind_outcome_logging_splits_cleared_and_death_blinds(
     assert {name: value for name, value, _ in scalars} == summary
     assert {step for _, _, step in scalars} == {7}
     line = format_iteration_summary(7, summary)
-    assert f" | Death blind: {displayed} | Cleared blinds: {cleared_count} | " in line
+    assert f" | Cleared blinds: {cleared_count} | " in line
+    assert "Death blind:" not in line and displayed not in line
     assert "\n" not in line
 
 
@@ -478,6 +511,8 @@ def test_death_blind_without_a_positive_target_is_rejected():
                 accepted=True,
                 truncated=False,
                 reward=0.0,
+                winning_hand_available=False,
+                strong_hand_available=False,
                 completed_blind_score=300,
                 completed_blind_target=0,
             )
@@ -501,9 +536,9 @@ def test_death_blind_without_a_positive_target_is_rejected():
 @pytest.mark.parametrize(
     "wins, rate, reward, expected",
     [
-        (0, 0.0, -1.3025, "Ante 8: 0.0% | Avg reward: -1.30"),
-        (1, 0.25, 5.126, "Ante 8: 25.0% | Avg reward: 5.13"),
-        (4, 1.0, 25.0, "Ante 8: 100.0% | Avg reward: 25.00"),
+        (0, 0.0, -1.3025, "Success: 0.0% | Avg reward: -1.30"),
+        (1, 0.25, 5.126, "Success: 25.0% | Avg reward: 5.13"),
+        (4, 1.0, 25.0, "Success: 100.0% | Avg reward: 25.00"),
     ],
 )
 def test_console_summary_is_compact(wins, rate, reward, expected):
@@ -519,6 +554,7 @@ def test_console_summary_is_compact(wins, rate, reward, expected):
         "rollout/truncations": 1,
         "rollout/wins": wins,
         "rollout/ante_eight_rate": rate,
+        "rollout/win_rate": rate,
         "rollout/average_reward": reward,
         "rollout/cleared_blinds": 2,
         "rollout/death_blinds": 3,
@@ -531,13 +567,22 @@ def test_console_summary_is_compact(wins, rate, reward, expected):
         "timing/total_seconds": 12.502,
         "rollout/rejected_attempts": 2,
     }
-    assert format_iteration_summary(7, summary) == (
+    line = format_iteration_summary(7, summary)
+    for removed in (
+        "Truncated:",
+        "Death blind:",
+        "Valid:",
+        "Rollout:",
+        "Train:",
+        "Eval:",
+        "Save:",
+    ):
+        assert removed not in line
+    assert line == (
         f"Iteration 7 | Games: {wins + 3} | Avg ante: 2.12 | "
-        f"Avg round: 4.88 | Truncated: 1 | {expected} | "
-        "Death blind: 61.5% of target | Cleared blinds: 2 | Actions/s: 105.9 | "
-        "Valid: 66.7% | Rejected: 2 | "
-        "Avg actions/game: 30.2 | Rollout: 1.14s | Train: 10.13s | "
-        "Eval: 0.00s | Save: 1.23s | Total: 12.50s | PPO updates: 42"
+        f"Avg round: 4.88 | {expected} | "
+        "Cleared blinds: 2 | Actions/s: 105.9 | Rejected: 2 | "
+        "Avg actions/game: 30.2 | Total: 12.50s | PPO updates: 42"
     )
 
 
@@ -552,7 +597,12 @@ def test_action_throughput_counts_only_accepted_commands(accepted):
         final_observation={"run.counts": [1, 1]},
         transitions=[
             SimpleNamespace(
-                accepted=value, truncated=False, reward=0, completed_blind_score=None
+                accepted=value,
+                truncated=False,
+                reward=0,
+                winning_hand_available=False,
+                strong_hand_available=False,
+                completed_blind_score=None,
             )
             for value in accepted
         ],
@@ -589,6 +639,8 @@ def test_valid_action_rate_weights_attempts_not_games():
                     accepted=value,
                     truncated=False,
                     reward=0,
+                    winning_hand_available=False,
+                    strong_hand_available=False,
                     completed_blind_score=None,
                 )
                 for value in accepted
@@ -682,7 +734,12 @@ def timed_trainer(monkeypatch):
         final_observation={"run.counts": [1, 1]},
         transitions=[
             SimpleNamespace(
-                accepted=True, truncated=True, reward=0.0, completed_blind_score=None
+                accepted=True,
+                truncated=True,
+                reward=0.0,
+                winning_hand_available=False,
+                strong_hand_available=False,
+                completed_blind_score=None,
             )
         ]
         * 2,
@@ -706,7 +763,7 @@ def timed_trainer(monkeypatch):
 
     def make_optimizer(*args, **kwargs):
         advance(2.0)
-        return SimpleNamespace(param_groups=[{"lr": 0.0}])
+        return {role: SimpleNamespace(param_groups=[{"lr": 0.0}]) for role in ("shop", "blind")}
 
     class Writer:
         def __init__(self, *args):
@@ -746,7 +803,17 @@ def timed_trainer(monkeypatch):
         stage("evaluate", 5.0)
         return EvaluationMetrics(1, 0, 1, 0, 1, 0)
 
-    def save(path, model, optimizer, completed, evaluation, config):
+    def save(
+        path,
+        model,
+        optimizer,
+        completed,
+        evaluation,
+        config,
+        *,
+        best_evaluation=None,
+        hand_rehearsal_state=None,
+    ):
         stage("save", 7.0)
         saves.append((completed, model.weight.item(), evaluation))
 
@@ -755,16 +822,22 @@ def timed_trainer(monkeypatch):
         print(line, **kwargs)
 
     monkeypatch.setattr(trainer_module, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(trainer_module, "GamePolicy", make_model)
-    monkeypatch.setattr(trainer_module, "Adam", make_optimizer)
+    monkeypatch.setattr(trainer_module, "PairedPolicy", make_model)
+    monkeypatch.setattr(trainer_module, "policy_optimizers", make_optimizer)
     monkeypatch.setattr(trainer_module, "SummaryWriter", Writer)
     monkeypatch.setattr(rollout_pool_module, "collect_runs", collect)
     monkeypatch.setattr(trainer_module, "update_policy", update)
     monkeypatch.setattr(trainer_module, "evaluate_model", evaluate)
-    monkeypatch.setattr(trainer_module, "save_checkpoint", save)
+    monkeypatch.setattr("simulation.training_evaluation.save_checkpoint", save)
     monkeypatch.setattr(trainer_module, "print", record_print, raising=False)
     return SimpleNamespace(
-        config=TrainingConfig(iterations=2, evaluation_interval=2, device="cpu"),
+        config=TrainingConfig(
+            iterations=2,
+            evaluation_interval=2,
+            device="cpu",
+            save_best_checkpoint=False,
+            checkpoint_interval=0,
+        ),
         model=model,
         scalars=scalars,
         saves=saves,
@@ -798,22 +871,18 @@ def test_trainer_attributes_stages_to_same_update_and_logs_after_save(
     assert run.calls == {"collect": 2, "update": 2, "evaluate": 1, "save": 1}
     assert run.scalars[0, "timing/setup_seconds"] == 9
     assert run.scalars[2, "timing/final_save_seconds"] == 0
-    lines = capsys.readouterr().out.splitlines()
+    lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if not line.startswith("Evaluation |")
+    ]
     assert len(lines) == 3
     for line in lines[:2]:
-        assert " | Death blind: N/A | Cleared blinds: 0 | " in line
-    assert lines[0].endswith(
-        "Rollout: 2.00s | Train: 3.00s | Eval: 0.00s | Save: 0.00s | "
-        "Total: 5.00s | PPO updates: 6"
-    )
-    assert lines[1].endswith(
-        "Rollout: 2.00s | Train: 3.00s | Eval: 5.00s | Save: 7.00s | "
-        "Total: 21.00s | PPO updates: 6"
-    )
+        assert " | Cleared blinds: 0 | " in line
+    assert lines[0].endswith("Total: 5.00s | PPO updates: 6")
+    assert lines[1].endswith("Total: 21.00s | PPO updates: 6")
     assert lines[2] == (
-        "Train call | Setup: 9.00s | Iterations: 26.00s | Final save: 0.00s | "
-        "Other (logging/shutdown/partial): 28.00s | "
-        "Total: 63.00s (excludes process startup and this summary)"
+        "Train call | Total: 63.00s (excludes process startup and this summary)"
     )
     event_names = [name for name, _ in run.events]
     assert event_names.index("save") < event_names.index(lines[1])
@@ -833,11 +902,13 @@ def test_final_save_is_separate_from_iteration_and_included_in_run_total(
     assert run.scalars[1, "timing/total_seconds"] == 5
     assert run.scalars[1, "timing/save_seconds"] == 0
     assert run.scalars[1, "timing/final_save_seconds"] == 7
-    lines = capsys.readouterr().out.splitlines()
+    lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if not line.startswith("Evaluation |")
+    ]
     assert lines[-1] == (
-        "Train call | Setup: 9.00s | Iterations: 5.00s | Final save: 7.00s | "
-        "Other (logging/shutdown/partial): 21.00s | "
-        "Total: 42.00s (excludes process startup and this summary)"
+        "Train call | Total: 42.00s (excludes process startup and this summary)"
     )
     event_names = [name for name, _ in run.events]
     assert event_names.index(lines[0]) < event_names.index("save")
@@ -862,17 +933,20 @@ def test_interruption_saves_current_weights_even_after_previous_checkpoint(
     assert len(run.saves) == 2
     assert run.saves[0][:2] == (1, 1)
     assert run.saves[1][:2] == (completed, weight)
+    assert (run.saves[1][2] is None) == (stage in {"update", "evaluate"})
     assert run.scalars[completed, "timing/final_save_seconds"] == 7
     assert (2, "timing/total_seconds") not in run.scalars
-    lines = capsys.readouterr().out.splitlines()
+    lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if not line.startswith("Evaluation |")
+    ]
     assert len(lines) == 3
     assert lines[1] == "Training interrupted; saving current state"
     other_seconds = 21 + partial_seconds
     total_seconds = 9 + 21 + 7 + other_seconds
     assert lines[-1] == (
-        "Train call | Setup: 9.00s | Iterations: 21.00s | Final save: 7.00s | "
-        f"Other (logging/shutdown/partial): {other_seconds:.2f}s | "
-        f"Total: {total_seconds:.2f}s (excludes process startup and this summary)"
+        f"Train call | Total: {total_seconds:.2f}s (excludes process startup and this summary)"
     )
     assert run.clock[0] - 100 == total_seconds
 
@@ -937,7 +1011,7 @@ def test_training_entry_point_saves_and_resumes_joint_policy(
         config,
         resume_checkpoint=config.checkpoint_path,
         resume_optimizer=True,
-        rewards=replace(config.rewards, cleared_blind=2.0, loss=-30.0),
+        rewards=replace(config.rewards, small_blind=2.0, loss=-30.0),
         gamma=0.9,
     )
     train(resumed_config)
@@ -949,23 +1023,84 @@ def test_training_entry_point_saves_and_resumes_joint_policy(
     assert checkpoint["training_config"]["gamma"] == resumed_config.gamma
     # Three accepted commands / two rollout seconds; exclude the PPO time.
     lines = capsys.readouterr().out.splitlines()
+    evaluation_lines = [line for line in lines if line.startswith("Evaluation |")]
+    assert len(evaluation_lines) == 2
+    lines = [line for line in lines if not line.startswith("Evaluation |")]
     assert len(lines) == 4
     for line in lines[1::2]:
         assert line == (
-            "Train call | Setup: 0.00s | Iterations: 102.00s | Final save: 0.00s | "
-            "Other (logging/shutdown/partial): 0.00s | "
-            "Total: 102.00s (excludes process startup and this summary)"
+            "Train call | Total: 102.00s (excludes process startup and this summary)"
         )
     for iteration, line in enumerate(lines[::2], start=1):
         assert line.startswith(
             f"Iteration {iteration} | Games: 1 | Avg ante: 1.00 | Avg round: 1.00 | "
         )
-        assert "Truncated: 1 | Ante 8: 0.0% | Avg reward:" in line
+        assert "Success: 0.0% | Avg reward:" in line
         assert "Wins:" not in line and "Losses:" not in line
         assert line.endswith(
-            " | Death blind: N/A | Cleared blinds: 0 | Actions/s: 1.5 | "
-            "Valid: 100.0% | Rejected: 0 | "
-            "Avg actions/game: 3.0 | Rollout: 2.00s | Train: 100.00s | "
-            "Eval: 0.00s | Save: 0.00s | Total: 102.00s | PPO updates: 2"
+            " | Cleared blinds: 0 | Actions/s: 1.5 | Rejected: 0 | "
+            "Avg actions/game: 3.0 | Total: 102.00s | PPO updates: 2"
         )
         assert "rollout/" not in line and "ppo/" not in line
+
+
+@pytest.mark.parametrize(
+    "raw, expected", [("true", True), ("false", False), ("1", True), ("0", False)]
+)
+def test_small_blind_mode_is_read_from_environment(monkeypatch, raw, expected):
+    monkeypatch.setenv("BALATRO_SMALL_BLIND_ONLY", raw)
+    assert TrainingConfig.from_env().small_blind_only is expected
+
+
+def test_checkpoint_history_saves_are_all_included_in_iteration_timing(timed_trainer):
+    run = timed_trainer
+    train(replace(run.config, save_best_checkpoint=True, checkpoint_interval=2))
+    assert run.calls["save"] == 3  # Best, historical snapshot, and latest.
+    assert run.scalars[2, "timing/save_seconds"] == 21
+    assert run.scalars[2, "timing/total_seconds"] == 35
+    assert run.scalars[2, "timing/final_save_seconds"] == 0
+
+
+def test_snapshot_schedule_is_independent_of_evaluation_and_keeps_scores_current(
+    timed_trainer,
+):
+    run = timed_trainer
+    train(
+        replace(
+            run.config,
+            iterations=3,
+            evaluation_interval=2,
+            checkpoint_interval=1,
+            save_best_checkpoint=True,
+        )
+    )
+    assert run.calls["evaluate"] == 1
+    assert [saved[0] for saved in run.saves] == [1, 1, 2, 2, 2, 3, 3]
+    assert all(saved[2] is None for saved in run.saves if saved[0] != 2)
+    assert all(saved[2] is not None for saved in run.saves if saved[0] == 2)
+
+
+def test_evaluation_prints_separately_only_on_scheduled_updates(timed_trainer, capsys):
+    run = timed_trainer
+    train(replace(run.config, iterations=3, evaluation_interval=2))
+    lines = capsys.readouterr().out.splitlines()
+    evaluations = [line for line in lines if line.startswith("Evaluation |")]
+    assert len(evaluations) == 1
+    assert "Iteration: 2 | Games: 1 | Success: 0.0% (0/1)" in evaluations[0]
+    assert "Seed: 1000000 | Actions: deterministic" in evaluations[0]
+    assert (
+        lines.index(evaluations[0])
+        == next(i for i, line in enumerate(lines) if line.startswith("Iteration 2 |"))
+        + 1
+    )
+
+
+def test_evaluation_summary_shows_wins_losses_and_cutoffs():
+    from simulation.training_logging import format_evaluation_summary
+
+    current = EvaluationMetrics(256, 0, 3, 50, 6, 0)
+    best = EvaluationMetrics(256, 0, 3, 30, 0, 0)
+    line = format_evaluation_summary(1800, current, 20260728, best)
+    assert "Games: 256 | Success: 78.1% (200/256)" in line
+    assert "Losses: 50 | Cutoffs: 6 | Seed: 20260728" in line
+    assert "Best: 88.3%" in line

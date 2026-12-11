@@ -115,6 +115,7 @@ pub(crate) enum PackOption {
     PlayingCard(Card),
 }
 
+#[derive(Clone)]
 pub(crate) struct PackOpening {
     kind: BoosterPackKind,
     size: BoosterPackSize,

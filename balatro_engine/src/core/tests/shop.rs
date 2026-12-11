@@ -201,6 +201,63 @@ fn game_owns_the_active_shop_phase_and_rejects_nested_shops() {
 }
 
 #[test]
+fn first_shop_guarantees_a_normal_buffoon_pack_even_after_skipping_blinds() {
+    for skips in 0..=2 {
+        for seed in 0..64 {
+            let mut game = Game::new(seed);
+            for _ in 0..skips {
+                let kind = game.available_blind();
+                game.apply_action(GameAction::SkipBlind(kind)).unwrap();
+                while game.decision_point() == DecisionPoint::PackSelection {
+                    game.apply_action(GameAction::SkipPack).unwrap();
+                }
+            }
+            assert_eq!(game.state.counters.blinds_skipped, skips);
+            let kind = game.available_blind();
+            game.apply_action(GameAction::SelectBlind(kind)).unwrap();
+            // A seeded winning hand exercises actual shop entry without relying
+            // on a poker-playing strategy to beat every generated boss.
+            game.state.blind.score_requirement = 1;
+            assert_eq!(
+                game.apply_action(GameAction::PlayCards(vec![0, 1, 2, 3, 4])),
+                Ok(DecisionPoint::Shop)
+            );
+            let packs = &game.shop().unwrap().packs;
+            assert_eq!(packs.len(), 2);
+            assert_eq!(packs[0].kind, BoosterPackKind::Buffoon);
+            assert_eq!(packs[0].size, BoosterPackSize::Normal);
+            // A Coupon tag may make the guaranteed pack free.
+            assert!(matches!(packs[0].price, 0 | 4));
+
+            game.state.money = 20;
+            game.apply_action(GameAction::RerollShop).unwrap();
+            assert_eq!(game.shop().unwrap().packs[0].kind, BoosterPackKind::Buffoon);
+            game.apply_action(GameAction::BuyPack(0)).unwrap();
+            game.apply_action(GameAction::SkipPack).unwrap();
+            assert_eq!(game.shop().unwrap().packs.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn later_shops_roll_random_packs_instead_of_repeating_the_first_shop_guarantee() {
+    let mut different_first_packs = 0;
+    for seed in 0..64 {
+        let mut game = Game::new(seed);
+        game.enter_shop().unwrap();
+        game.apply_action(GameAction::LeaveShop).unwrap();
+        game.state.begin_next_ante();
+        game.enter_shop().unwrap();
+        let packs = &game.shop().unwrap().packs;
+        assert_eq!(packs.len(), 2);
+        if packs[0].kind != BoosterPackKind::Buffoon {
+            different_first_packs += 1;
+        }
+    }
+    assert!(different_first_packs > 0);
+}
+
+#[test]
 fn entering_a_shop_applies_the_first_reroll_cost_from_owned_vouchers() {
     let mut game = Game::new(14);
     game.state.redeem_voucher(Vouchers::RerollSurplus).unwrap();

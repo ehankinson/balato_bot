@@ -427,6 +427,7 @@ impl JokerEffect {
     }
 }
 
+#[derive(Clone)]
 pub struct Jokers {
     pub(super) jokers: Vec<Joker>,
     capacity: usize,

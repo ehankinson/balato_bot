@@ -127,6 +127,77 @@ impl PyGameBatch {
         self.observations(py)
     }
 
+    fn certain_winning_hands<'py>(
+        &self,
+        py: Python<'py>,
+        active: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArray1<bool>>> {
+        let active = vector::<bool>(active)?;
+        if active.len() != self.batch.games.len() {
+            return Err(error("winning-hand query length differs from batch"));
+        }
+        let results = self
+            .batch
+            .games
+            .iter()
+            .zip(active)
+            .map(|(game, active)| {
+                if active {
+                    game.has_certain_winning_hand()
+                        .map_err(|e| error(&format!("{e:?}")))
+                } else {
+                    Ok(false)
+                }
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyArray1::from_vec(py, results))
+    }
+
+    fn certain_strong_hands<'py>(
+        &self,
+        py: Python<'py>,
+        active: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArray1<bool>>> {
+        let active = vector::<bool>(active)?;
+        if active.len() != self.batch.games.len() {
+            return Err(error("strong-hand query length differs from batch"));
+        }
+        let results = self
+            .batch
+            .games
+            .iter()
+            .zip(active)
+            .map(|(game, active)| {
+                if active {
+                    game.has_certain_strong_hand()
+                        .map_err(|e| error(&format!("{e:?}")))
+                } else {
+                    Ok(false)
+                }
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyArray1::from_vec(py, results))
+    }
+
+    fn start_boss_practice(&mut self, indices: &Bound<'_, PyAny>) -> PyResult<()> {
+        let slots = vector::<i32>(indices)?;
+        let mut seen = std::collections::HashSet::new();
+        for index in &slots {
+            if *index < 0 || *index as usize >= self.batch.games.len() || !seen.insert(*index) {
+                return Err(error("invalid or duplicate boss-practice slot"));
+            }
+            self.batch.games[*index as usize]
+                .validate_boss_practice()
+                .map_err(|e| error(&format!("slot {index}: {e:?}")))?;
+        }
+        for index in slots {
+            self.batch.games[index as usize]
+                .start_boss_practice()
+                .map_err(|e| error(&format!("slot {index}: {e:?}")))?;
+        }
+        Ok(())
+    }
+
     fn reset(&mut self, indices: &Bound<'_, PyAny>, seeds: &Bound<'_, PyAny>) -> PyResult<()> {
         let slots = vector::<i32>(indices)?;
         let seeds = vector::<u64>(seeds)?;

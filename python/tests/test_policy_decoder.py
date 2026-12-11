@@ -455,7 +455,7 @@ def test_batched_replay_scalar_reference_on_device(device, batch_size):
             torch.testing.assert_close(got, want, atol=5e-6, rtol=5e-5)
 
 
-def test_public_ppo_update_matches_scalar_replay(monkeypatch):
+def test_specialist_ppo_update_matches_scalar_replay(monkeypatch):
     from simulation import ppo
 
     torch.manual_seed(182)
@@ -498,10 +498,11 @@ def test_public_ppo_update_matches_scalar_replay(monkeypatch):
     )
     monkeypatch.setattr(ppo, "evaluate_actions", scalar_evaluate_actions)
     torch.manual_seed(777)
-    scalar_metrics = ppo.update_policy(reference, scalar_optimizer, [episode], config)
+    targets = ppo.compute_gae([episode], config.gamma, config.gae_lambda)
+    scalar_metrics = ppo.update_specialist(reference, scalar_optimizer, *targets, config)
     monkeypatch.undo()
     torch.manual_seed(777)
-    batch_metrics = ppo.update_policy(batched, batch_optimizer, [episode], config)
+    batch_metrics = ppo.update_specialist(batched, batch_optimizer, *targets, config)
     for key in ("policy_loss", "value_loss", "entropy"):
         assert getattr(batch_metrics, key) == pytest.approx(
             getattr(scalar_metrics, key), abs=3e-6, rel=3e-5

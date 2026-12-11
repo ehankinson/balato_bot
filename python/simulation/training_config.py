@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import balatro_engine as engine
 from simulation.encoder import ResourceLimits
 from simulation.policy import ModelConfig
-from simulation.reward import RewardConfig
+from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, RewardConfig
 
 
 @dataclass(frozen=True)
@@ -17,7 +17,10 @@ class TrainingConfig:
     ppo_epochs: int = 4
     minibatch_size: int = 16
     horizon: int = 4096
-    stop_at_ante_eight: bool = True
+    stop_after_ante: int = 1
+    small_blind_only: bool = False
+    boss_abilities: bool = False
+    boss_dataset: str | None = None
     max_consecutive_rejections: int = 32
     learning_rate: float = 3e-4
     clip_ratio: float = 0.2
@@ -32,15 +35,61 @@ class TrainingConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     limits: ResourceLimits = field(default_factory=ResourceLimits)
     rewards: RewardConfig = field(default_factory=RewardConfig)
-    checkpoint_path: str = "tmp/full_game.pt"
+    checkpoint_path: str = "tmp/paired.pt"
+    checkpoint_interval: int = 250
+    save_best_checkpoint: bool = True
     resume_checkpoint: str | None = None
     resume_optimizer: bool = False
     evaluation_interval: int = 10
     evaluation_episodes: int = 4
     evaluation_seed: int = 1_000_000
-    tensorboard_log_dir: str = "runs/full_game"
+    tensorboard_log_dir: str = "runs/paired"
+    hand_rehearsal_interval: int = 0
+    hand_rehearsal_updates: int = 5
+    hand_rehearsal_capacity: int = 2500
+    hand_rehearsal_batch_size: int = 32
+    hand_rehearsal_holdout_capacity: int = 64
+    hand_rehearsal_evaluation_questions: int = 256
 
     def __post_init__(self):
+        if (
+            type(self.hand_rehearsal_interval) is not int
+            or self.hand_rehearsal_interval < 0
+        ):
+            raise ValueError("hand_rehearsal_interval must be a non-negative integer")
+        for name in (
+            "hand_rehearsal_updates",
+            "hand_rehearsal_capacity",
+            "hand_rehearsal_batch_size",
+            "hand_rehearsal_holdout_capacity",
+            "hand_rehearsal_evaluation_questions",
+        ):
+            if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.hand_rehearsal_interval and (
+            not self.model.use_hand_head
+            or self.small_blind_only
+            or self.boss_dataset
+            or self.stop_after_ante < 1
+        ):
+            raise ValueError(
+                "hand rehearsal requires the blind hand head and a positive full-ante target"
+            )
+        if self.boss_abilities and not self.boss_dataset:
+            raise ValueError("boss_abilities requires a boss dataset")
+        if self.boss_dataset and (
+            self.small_blind_only
+            or self.stop_after_ante != 1
+            or self.decks != ("Red",)
+            or self.stake != "White"
+        ):
+            raise ValueError(
+                "boss curriculum requires Red/White, stop_after_ante=1, and small_blind_only=False"
+            )
+        if type(self.checkpoint_interval) is not int or self.checkpoint_interval < 0:
+            raise ValueError("checkpoint_interval must be a non-negative integer")
+        if type(self.stop_after_ante) is not int or self.stop_after_ante < 0:
+            raise ValueError("stop_after_ante must be a non-negative integer")
         for name in (
             "iterations",
             "episodes_per_update",
@@ -73,7 +122,10 @@ class TrainingConfig:
                 self.learning_rate,
                 self.max_gradient_norm,
                 self.entropy_coefficient,
-                *self.rewards.__dict__.values(),
+                *(
+                    value for value in self.rewards.__dict__.values()
+                    if value is not None
+                ),
             )
         ):
             raise ValueError("optimizer and reward settings must be finite")
@@ -104,6 +156,9 @@ class TrainingConfig:
             raw = os.getenv(f"BALATRO_{name.upper()}")
             if raw is not None:
                 default = getattr(defaults, name)
+                if default is None:
+                    values[name] = raw or None
+                    continue
                 values[name] = (
                     raw.lower() in {"1", "true", "yes"}
                     if isinstance(default, bool)
@@ -120,12 +175,22 @@ class TrainingConfig:
         for name, config_type in (
             ("model", ModelConfig),
             ("limits", ResourceLimits),
-            ("rewards", RewardConfig),
         ):
             options = {}
             for key, default in config_type().__dict__.items():
                 raw = os.getenv(f"BALATRO_{name.upper()}_{key.upper()}")
                 if raw is not None:
-                    options[key] = type(default)(raw)
+                    options[key] = (
+                        raw.lower() in {"1", "true", "yes"}
+                        if isinstance(default, bool)
+                        else type(default)(raw)
+                    )
             values[name] = config_type(**options)
+        reward_profile = os.getenv("BALATRO_REWARD_PROFILE", "default")
+        if reward_profile == "ante1":
+            values["rewards"] = ANTE1_REWARDS
+        elif reward_profile == "ante2":
+            values["rewards"] = ANTE2_REWARDS
+        elif reward_profile != "default":
+            raise ValueError("unknown reward profile; choose default, ante1, or ante2")
         return cls(**values)

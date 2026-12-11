@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 import torch
-
 from simulation.encoder import ResourceLimits
-from simulation.policy import GamePolicy, ModelConfig
+from simulation.policy import ModelConfig
+from simulation.agent import PairedPolicy, policy_optimizers
 from simulation.rollout_pool import RolloutPool
 from simulation.trainer import train
 from simulation.training_config import TrainingConfig
@@ -51,7 +51,7 @@ def commands(episodes):
 @pytest.mark.parametrize("workers, games", [(2, 5), (3, 5), (4, 2)])
 def test_parallel_rollouts_keep_game_order_and_use_current_weights(workers, games):
     torch.manual_seed(3)
-    model = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    model = PairedPolicy(ModelConfig(16, 2, 1)).eval()
     with RolloutPool(1, model.config, model.limits) as serial:
         expected = collect(serial, model, SEEDS[:games])
     with RolloutPool(workers, model.config, model.limits) as parallel:
@@ -65,13 +65,13 @@ def test_parallel_rollouts_keep_game_order_and_use_current_weights(workers, game
             )
             # Workers start with their own random weights; this fails if they never load ours.
             assert episode.transitions[0].old_value == pytest.approx(
-                model([first]).value.item(), abs=1e-5
+                model.values([first]).item(), abs=1e-5
             )
 
 
 def test_seeded_parallel_collection_is_repeatable_across_calls():
     torch.manual_seed(5)
-    model = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    model = PairedPolicy(ModelConfig(16, 2, 1)).eval()
     with RolloutPool(2, model.config, model.limits) as pool:
         first = collect(pool, model, seed=21)
         second = collect(pool, model, seed=21)
@@ -84,14 +84,17 @@ def test_pool_rejects_nonpositive_workers():
 
 
 def test_closed_parallel_pool_rejects_collection():
-    model = GamePolicy(ModelConfig(16, 2, 1)).eval()
+    model = PairedPolicy(ModelConfig(16, 2, 1)).eval()
     pool = RolloutPool(2, model.config, model.limits)
     pool.close()
     with pytest.raises(RuntimeError, match="closed"):
         collect(pool, model)
 
 
-def test_trainer_collects_an_iteration_through_worker_processes(tmp_path):
+@pytest.mark.parametrize("use_hand_head", [False, True])
+def test_trainer_collects_an_iteration_through_worker_processes(
+    tmp_path, use_hand_head
+):
     config = TrainingConfig(
         iterations=1,
         episodes_per_update=4,
@@ -100,8 +103,9 @@ def test_trainer_collects_an_iteration_through_worker_processes(tmp_path):
         ppo_epochs=1,
         minibatch_size=4,
         horizon=3,
-        stop_at_ante_eight=False,
-        model=ModelConfig(16, 2, 1),
+        stop_after_ante=0,
+        small_blind_only=True,
+        model=ModelConfig(16, 2, 1, use_hand_head=use_hand_head),
         evaluation_interval=1,
         evaluation_episodes=1,
         checkpoint_path=str(tmp_path / "policy.pt"),
@@ -111,4 +115,30 @@ def test_trainer_collects_an_iteration_through_worker_processes(tmp_path):
     checkpoint = torch.load(config.checkpoint_path, weights_only=True)
     assert checkpoint["iterations_completed"] == 1
     assert checkpoint["training_config"]["rollout_workers"] == 2
-    assert checkpoint["training_config"]["stop_at_ante_eight"] is False
+    assert checkpoint["training_config"]["stop_after_ante"] == 0
+    assert checkpoint["training_config"]["small_blind_only"] is True
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_small_blind_mode_reaches_worker_rollouts(workers):
+    torch.manual_seed(13)
+    model = PairedPolicy(ModelConfig(16, 2, 1))
+    with RolloutPool(workers, model.config, model.limits) as pool:
+        episodes = pool.collect(
+            model,
+            [0, 1],
+            ["Red"] * 2,
+            ["White"] * 2,
+            horizon=4,
+            batch_size=2,
+            max_consecutive_rejections=32,
+            rewards=None,
+            seed=10,
+            small_blind_only=True,
+        )
+    assert len(episodes) == 2
+    for episode in episodes:
+        assert all(t.observation["run.cat"][0] == 1 for t in episode.transitions)
+        assert not any(
+            t.trace.command.kind in {0, 1, 4, 7, 12} for t in episode.transitions
+        )

@@ -8,6 +8,7 @@ use rand::seq::SliceRandom;
 const DECK_SIZE: u8 = 52;
 const BASE_HAND_SIZE: i8 = 8;
 
+#[derive(Clone)]
 pub(crate) struct Deck {
     composition_uncertain: bool,
     deck_type: Decks,
