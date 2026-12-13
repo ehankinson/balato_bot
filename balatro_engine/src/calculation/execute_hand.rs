@@ -1,3 +1,4 @@
+use crate::core::better_blind::ScoringCardGroups;
 use crate::core::blind::{BlindKind, ScoringCard, ScoringData};
 use crate::core::card::ScoringValues;
 use crate::core::enums::{Enhancement, PokerHand};
@@ -42,47 +43,36 @@ pub(crate) struct ScoreResult {
     pub(crate) scoring_data: ScoringData,
 }
 
-pub(crate) fn execute_hand(
+
+// TODO: Move the Joker checking for events that occur right before card calcultion begins
+// outside of this function since this would just be for the score, all the checks should be 
+// handled and processed before entering this function
+pub(crate) fn score_hand(
     state: &mut GameState,
-    played_cards: &mut [HandCard],
-    held_hand: &mut Vec<HandCard>,
-    hand_indices: &[usize],
     hand_type: PokerHand,
-    mut scoring_data: ScoringData,
+    selected_cards: &[u16],
+    mut card_groups: ScoringCardGroups,
     boss_ability_triggered: bool,
 ) -> ScoreResult {
     let joker_count = state.jokers.as_slice().len() as u8;
     let joker_len = usize::from(joker_count);
     let held_retriggers = state.jokers.mime_count();
-    let original_held_count = held_hand.len();
-
-    let scoring_card_indices = hand_indices
-        .iter()
-        .enumerate()
-        .filter_map(|(card_index, hand_index)| {
-            scoring_data
-                .scoring_played_cards
-                .iter()
-                .any(|scoring_card| scoring_card.index == *hand_index)
-                .then_some(card_index)
-        })
-        .collect::<Vec<_>>();
+    
     for joker_index in 0..joker_len {
         let effect = {
             let event = TriggerEvent::HandPlayed {
-                played_cards: &hand::resolve(played_cards, &state.deck),
-                scoring_card_indices: &scoring_card_indices,
+                selected_cards,
+                card_groups: &card_groups,
                 hand_type,
             };
             state.trigger_joker_at(joker_index, &event, joker_count)
         };
-        state.apply_scoring_joker_effect(&effect, played_cards, held_hand);
     }
     let mut hand_score = state.hand_score(hand_type);
     if state.blind.flint_active() {
-        hand_score.chips = hand_score.chips.div_ceil(2);
-        hand_score.mult = hand_score.mult.div_ceil(2);
-        hand_score.mult = hand_score.mult.max(1);
+        hand_score.chips = hand_score.chips / 2.0;
+        hand_score.mult = hand_score.mult / 2.0;
+        hand_score.mult = hand_score.mult.max(1.0);
     }
     // Space Joker's ordered hand-played operations can upgrade these base
     // values before card scoring begins.
@@ -93,8 +83,7 @@ pub(crate) fn execute_hand(
     for joker_index in 0..joker_len {
         let effect = {
             let event = TriggerEvent::BeforePlayedCards {
-                played_cards: &hand::resolve(played_cards, &state.deck),
-                held_cards: &hand::resolve(held_hand, &state.deck),
+                card_groups: &card_groups
             };
             state.trigger_joker_at(joker_index, &event, joker_count)
         };
@@ -102,7 +91,7 @@ pub(crate) fn execute_hand(
         state.apply_scoring_joker_effect(&effect, played_cards, held_hand);
     }
     for index in original_held_count..held_hand.len() {
-        scoring_data.scoring_held_cards.push(ScoringCard {
+        card_groups.scoring_held_cards.push(ScoringCard {
             index,
             id: held_hand[index].id(),
         });
@@ -110,7 +99,7 @@ pub(crate) fn execute_hand(
 
     for card_index in 0..played_cards.len() {
         let hand_index = hand_indices[card_index];
-        let is_scoring_card = scoring_data
+        let is_scoring_card = card_groups
             .scoring_played_cards
             .iter()
             .any(|scoring_card| scoring_card.index == hand_index);
@@ -199,7 +188,7 @@ pub(crate) fn execute_hand(
         {
             continue;
         }
-        if !scoring_data
+        if !card_groups
             .scoring_held_cards
             .iter()
             .any(|scoring_card| scoring_card.index == card_index)
@@ -292,6 +281,6 @@ pub(crate) fn execute_hand(
         chips: score.chips,
         mult: score.mult,
         score: (score.chips as f32 * score.mult).floor(),
-        scoring_data,
+        scoring_data: card_groups,
     }
 }

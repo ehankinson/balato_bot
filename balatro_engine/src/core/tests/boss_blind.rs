@@ -19,7 +19,7 @@ fn boss_state(boss: BossBlinds) -> GameState {
 fn hand_of(state: &mut GameState, cards: impl IntoIterator<Item = Card>) -> Vec<HandCard> {
     let mut hand = Vec::new();
     for card in cards {
-        hand.push(state.deck.register_card(card));
+        hand.push(state.deck.add_card(card));
     }
     hand
 }
@@ -632,7 +632,7 @@ fn pillar_tracks_occurrences_through_property_changes_and_keeps_small_blind_hist
         Seal::Blue,
     );
     assert_eq!(original.id(), duplicate.id());
-    let mut hand = vec![original, state.deck.register_card(duplicate)];
+    let mut hand = vec![original, state.deck.add_card(duplicate)];
     state.jokers.add(Joker::create_joker(JokerKind::Matador));
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Pillar));
     let before = state.money;

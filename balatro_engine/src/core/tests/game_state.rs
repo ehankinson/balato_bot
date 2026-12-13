@@ -124,7 +124,7 @@ fn suit_boss_debuffs_cards_without_changing_hand_detection() {
     let mut state = GameState::new(12);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Club));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Clubs,
         Enhancement::None,
@@ -144,7 +144,7 @@ fn psychic_consumes_a_non_scoring_play_with_fewer_than_five_cards() {
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Psychich));
     let mut hand = Vec::new();
     for rank in [Rank::Two, Rank::Three, Rank::Four, Rank::Five] {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             rank,
             Suit::Spades,
             Enhancement::None,
@@ -166,7 +166,7 @@ fn eye_consumes_a_repeated_hand_type_without_scoring() {
     let mut state = GameState::new(14);
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Eye));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -301,7 +301,7 @@ fn discarding_triggers_jokers_and_refills_the_hand() {
     state.jokers.add(Joker::create_joker(JokerKind::Faceless));
     let mut hand = Vec::new();
     for rank in [Rank::Jack, Rank::Queen, Rank::King] {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             rank,
             Suit::Spades,
             Enhancement::None,
@@ -439,7 +439,7 @@ fn crimson_heart_debuffs_a_joker_at_start_and_after_play() {
     );
 
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -492,21 +492,21 @@ fn dealing_uses_the_seeded_game_rng() {
 fn played_hand_partition_uses_the_poker_calculation() {
     let mut state = GameState::new(0);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Spades,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Five,
         Suit::Hearts,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Ace,
         Suit::Clubs,
         Enhancement::None,
@@ -539,7 +539,7 @@ fn played_hand_scoring_uses_only_selected_cards() {
         (Rank::Queen, Suit::Clubs),
         (Rank::Jack, Suit::Diamonds),
     ] {
-        hand.push(state.deck.register_card(Card::new(
+        hand.push(state.deck.add_card(Card::new(
             rank,
             suit,
             Enhancement::None,
@@ -561,7 +561,7 @@ fn selecting_cards_removes_them_and_preserves_the_remaining_hand() {
     let mut state = GameState::new(0);
     let mut hand = Vec::new();
     for rank in [Rank::Two, Rank::Three, Rank::Four, Rank::Five] {
-        hand.push(state.deck.register_card(Card::new(
+        hand.push(state.deck.add_card(Card::new(
             rank,
             Suit::Spades,
             Enhancement::None,
@@ -590,7 +590,7 @@ fn selecting_cards_removes_them_and_preserves_the_remaining_hand() {
 fn execute_hand_combines_hand_base_and_scoring_card_chips() {
     let mut state = GameState::new(31);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -615,7 +615,7 @@ fn played_card_jokers_contribute_to_the_score() {
         .add(Joker::create_joker(JokerKind::GoldenTicket));
 
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Ace,
         Suit::Diamonds,
         Enhancement::None,
@@ -763,7 +763,7 @@ fn generated_card_copies_and_gold_enhancement_are_applied_during_hand_play() {
     );
     let dna_id = dna_card.id();
     let mut dna_hand = Vec::new();
-    dna_hand.push(dna_state.deck.register_card(dna_card));
+    dna_hand.push(dna_state.deck.add_card(dna_card));
 
     dna_state.play_hand(&mut dna_hand, vec![0]).unwrap();
 
@@ -782,21 +782,21 @@ fn generated_card_copies_and_gold_enhancement_are_applied_during_hand_play() {
         .jokers
         .add(Joker::create_joker(JokerKind::MidasMask));
     let mut midas_hand = Vec::new();
-    midas_hand.push(midas_state.deck.register_card(Card::new(
+    midas_hand.push(midas_state.deck.add_card(Card::new(
         Rank::Seven,
         Suit::Spades,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    midas_hand.push(midas_state.deck.register_card(Card::new(
+    midas_hand.push(midas_state.deck.add_card(Card::new(
         Rank::Seven,
         Suit::Diamonds,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    midas_hand.push(midas_state.deck.register_card(Card::new(
+    midas_hand.push(midas_state.deck.add_card(Card::new(
         Rank::Queen,
         Suit::Hearts,
         Enhancement::None,
@@ -818,7 +818,7 @@ fn generated_card_copies_and_gold_enhancement_are_applied_during_hand_play() {
         .jokers
         .add(Joker::create_joker(JokerKind::SixthSense));
     let mut sixth_sense_hand = Vec::new();
-    sixth_sense_hand.push(sixth_sense_state.deck.register_card(Card::new(
+    sixth_sense_hand.push(sixth_sense_state.deck.add_card(Card::new(
         Rank::Six,
         Suit::Hearts,
         Enhancement::None,
@@ -854,7 +854,7 @@ fn dna_copies_once_even_when_hanging_chad_retriggers_the_scored_card() {
     );
     let id = original.id();
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(original));
+    hand.push(state.deck.add_card(original));
 
     state.play_hand(&mut hand, vec![0]).unwrap();
 
@@ -876,7 +876,7 @@ fn dna_card_copy_updates_hologram_before_the_same_hand_scores() {
     state.jokers.add(Joker::create_joker(JokerKind::DNA));
     state.jokers.add(Joker::create_joker(JokerKind::Hologram));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Queen,
         Suit::Clubs,
         Enhancement::Gold,
@@ -926,11 +926,11 @@ fn dna_does_not_copy_a_multi_card_first_hand_or_a_later_single_card_hand() {
     let first_id = first.id();
     let second_id = second.id();
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(first));
-    hand.push(state.deck.register_card(second));
+    hand.push(state.deck.add_card(first));
+    hand.push(state.deck.add_card(second));
 
     state.play_hand(&mut hand, vec![0, 1]).unwrap();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Jack,
         Suit::Clubs,
         Enhancement::Steel,
@@ -970,8 +970,8 @@ fn midas_and_ticket_handle_two_identical_physical_face_cards_separately() {
         Seal::None,
     );
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(queen.clone()));
-    hand.push(state.deck.register_card(queen));
+    hand.push(state.deck.add_card(queen.clone()));
+    hand.push(state.deck.add_card(queen));
     let initial_money = state.money;
 
     state.play_hand(&mut hand, vec![0, 1]).unwrap();
@@ -1037,7 +1037,7 @@ fn blueprint_copy_does_not_apply_holograms_permanent_growth_twice() {
             state.jokers.add(Joker::create_joker(kind));
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Queen,
             Suit::Clubs,
             Enhancement::None,
@@ -1058,7 +1058,7 @@ fn dna_copy_is_held_for_current_hand_scoring() {
     state.jokers.add(Joker::create_joker(JokerKind::DNA));
     state.jokers.add(Joker::create_joker(JokerKind::Baron));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Clubs,
         Enhancement::Steel,
@@ -1066,7 +1066,7 @@ fn dna_copy_is_held_for_current_hand_scoring() {
         Seal::None,
     )));
     for _ in 0..7 {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -1089,7 +1089,7 @@ fn delayed_gratification_pays_at_round_end_not_after_each_hand() {
         .add(Joker::create_joker(JokerKind::DelayedGratification));
     let money_before_play = state.money;
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -1111,7 +1111,7 @@ fn scoring_editions_apply_once_at_their_jokers_position() {
     cavendish.set_edition(crate::core::joker_types::JokerEdition::Polychrome);
     state.jokers.add(cavendish);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -1141,7 +1141,7 @@ fn repeated_seeded_runs_produce_identical_joker_and_card_results() {
         state.jokers.add(Joker::create_joker(JokerKind::Hologram));
         state.begin_blind_as(BlindKind::Small);
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Queen,
             Suit::Clubs,
             Enhancement::None,
@@ -1200,14 +1200,14 @@ fn joker_execution_benchmark() {
                     }
                     state.begin_blind_as(BlindKind::Small);
                     let mut hand = Vec::new();
-                    hand.push(state.deck.register_card(card(
+                    hand.push(state.deck.add_card(card(
                         Rank::Ace,
                         Suit::Spades,
                         Enhancement::None,
                         Edition::None,
                         Seal::None,
                     )));
-                    hand.push(state.deck.register_card(card(
+                    hand.push(state.deck.add_card(card(
                         Rank::Queen,
                         Suit::Hearts,
                         Enhancement::None,
@@ -1235,7 +1235,7 @@ fn joker_execution_benchmark() {
             state.jokers.add(Joker::create_joker(JokerKind::Hologram));
             state.begin_blind_as(BlindKind::Small);
             let mut hand = Vec::new();
-            hand.push(state.deck.register_card(card(
+            hand.push(state.deck.add_card(card(
                 Rank::Ace,
                 Suit::Spades,
                 Enhancement::None,
@@ -1267,7 +1267,7 @@ fn blueprint_copies_dna_once_per_activation_without_card_retrigger_multiplicatio
         Seal::Gold,
     );
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(original.clone()));
+    hand.push(state.deck.add_card(original.clone()));
 
     state.play_hand(&mut hand, vec![0]).unwrap();
 
@@ -1299,7 +1299,7 @@ fn a_debuffed_blueprint_or_dna_target_does_not_copy_a_card() {
         );
         let id = original.id();
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(original));
+        hand.push(state.deck.add_card(original));
 
         state.play_hand(&mut hand, vec![0]).unwrap();
 
@@ -1323,14 +1323,14 @@ fn stencil_uses_live_joker_occupancy_and_capacity_during_scoring() {
     state.jokers.add(Joker::create_joker(JokerKind::Mime));
     state.jokers.increase_capacity(2);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Queen,
         Suit::Hearts,
         Enhancement::None,
@@ -1375,7 +1375,7 @@ fn midas_enhancement_is_visible_to_golden_ticket_in_either_joker_order() {
             state.jokers.add(Joker::create_joker(JokerKind::MidasMask));
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(Card::new(
+        hand.push(state.deck.add_card(Card::new(
             Rank::Queen,
             Suit::Hearts,
             Enhancement::None,
@@ -1467,7 +1467,7 @@ fn burnt_joker_levels_the_discarded_hand_and_diet_cola_materializes_a_double_tag
         .jokers
         .add(Joker::create_joker(JokerKind::BurntJoker));
     let mut hand = Vec::new();
-    hand.push(burnt_state.deck.register_card(Card::new(
+    hand.push(burnt_state.deck.add_card(Card::new(
         Rank::Ace,
         Suit::Spades,
         Enhancement::None,
@@ -1628,7 +1628,7 @@ fn audit_followup_dna_copies_remain_in_actual_hand() {
     state.jokers.add(Joker::create_joker(JokerKind::Blueprint));
     state.jokers.add(Joker::create_joker(JokerKind::DNA));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -1636,7 +1636,7 @@ fn audit_followup_dna_copies_remain_in_actual_hand() {
         Seal::None,
     )));
     for _ in 0..7 {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Three,
             Suit::Clubs,
             Enhancement::None,
@@ -1743,7 +1743,7 @@ fn copy_chains_and_brainstorm_reject_incompatible_payouts_and_can_retarget_scori
             .unwrap();
         *state.jokers.get_mut(golden_index).unwrap() = Joker::create_joker(JokerKind::Joker);
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -1790,7 +1790,7 @@ fn independent_midas_does_not_change_non_scoring_face() {
         (Rank::Two, Suit::Diamonds),
         (Rank::King, Suit::Hearts),
     ] {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             rank,
             suit,
             Enhancement::None,
@@ -1846,7 +1846,7 @@ fn independent_copy_does_not_double_hologram_growth() {
         state.jokers.add(Joker::create_joker(kind));
     }
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -1878,7 +1878,7 @@ fn independent_delayed_gratification_does_not_pay_before_round_end() {
         .add(Joker::create_joker(JokerKind::DelayedGratification));
     let before = state.money;
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -1896,7 +1896,7 @@ fn independent_dna_copy_is_held_for_current_score() {
     state.jokers.add(Joker::create_joker(JokerKind::DNA));
     state.jokers.add(Joker::create_joker(JokerKind::Baron));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Clubs,
         Enhancement::Steel,
@@ -1904,7 +1904,7 @@ fn independent_dna_copy_is_held_for_current_score() {
         Seal::None,
     )));
     for _ in 0..7 {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -1928,7 +1928,7 @@ fn independent_smiley_photograph_order_control() {
             state.jokers.add(Joker::create_joker(kind));
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::King,
             Suit::Clubs,
             Enhancement::None,
@@ -1948,7 +1948,7 @@ fn independent_dna_copies_remain_in_actual_hand() {
     state.jokers.add(Joker::create_joker(JokerKind::Blueprint));
     state.jokers.add(Joker::create_joker(JokerKind::DNA));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -1956,7 +1956,7 @@ fn independent_dna_copies_remain_in_actual_hand() {
         Seal::None,
     )));
     for _ in 0..7 {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Three,
             Suit::Clubs,
             Enhancement::None,
@@ -2004,14 +2004,14 @@ fn independent_chad_uses_first_scoring_card() {
         .jokers
         .add(Joker::create_joker(JokerKind::HangingChad));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Hearts,
         Enhancement::None,
@@ -2029,7 +2029,7 @@ fn independent_photograph_uses_first_scoring_face() {
     state.jokers.add(Joker::create_joker(JokerKind::Photograph));
     let mut hand = Vec::new();
     for rank in [Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::King] {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             rank,
             Suit::Hearts,
             Enhancement::None,
@@ -2050,7 +2050,7 @@ fn independent_debuffed_joker_does_not_apply_polychrome() {
     joker.set_debuffed(true);
     state.jokers.add(joker);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -2067,14 +2067,14 @@ fn independent_plant_disables_held_steel_and_baron() {
     state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
     state.jokers.add(Joker::create_joker(JokerKind::Baron));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Hearts,
         Enhancement::Steel,
@@ -2096,7 +2096,7 @@ fn independent_dagger_retains_twice_victim_sell_value() {
     state.jokers.add(egg);
     state.begin_blind_as(BlindKind::Small);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -2117,7 +2117,7 @@ fn independent_golden_ticket_blueprint_pays_eight_control() {
         .add(Joker::create_joker(JokerKind::GoldenTicket));
     let before = state.money;
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::Gold,
@@ -2134,14 +2134,14 @@ fn independent_held_steel_and_baron_without_debuff_control() {
     state.begin_blind_as(BlindKind::Small);
     state.jokers.add(Joker::create_joker(JokerKind::Baron));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Hearts,
         Enhancement::Steel,
@@ -2158,7 +2158,7 @@ fn independent_baron_does_not_boost_played_king() {
     state.begin_blind_as(BlindKind::Small);
     state.jokers.add(Joker::create_joker(JokerKind::Baron));
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::King,
         Suit::Hearts,
         Enhancement::None,
@@ -2185,7 +2185,7 @@ fn joker_scoring_editions_follow_owned_joker_debuffs() {
             joker.set_debuffed(debuffed);
             state.jokers.add(joker);
             let mut hand = Vec::new();
-            hand.push(state.deck.register_card(card(
+            hand.push(state.deck.add_card(card(
                 Rank::Two,
                 Suit::Clubs,
                 Enhancement::None,
@@ -2220,14 +2220,14 @@ fn held_steel_and_baron_respect_rank_debuffs_and_mime_repetitions() {
             state.jokers.add(Joker::create_joker(JokerKind::Baron));
             state.jokers.add(Joker::create_joker(JokerKind::Mime));
             let mut hand = Vec::new();
-            hand.push(state.deck.register_card(card(
+            hand.push(state.deck.add_card(card(
                 Rank::Two,
                 Suit::Clubs,
                 Enhancement::None,
                 Edition::None,
                 Seal::None,
             )));
-            hand.push(state.deck.register_card(card(
+            hand.push(state.deck.add_card(card(
                 rank,
                 Suit::Hearts,
                 Enhancement::Steel,
@@ -2256,7 +2256,7 @@ fn chad_repeats_only_the_first_of_multiple_scoring_cards() {
         .add(Joker::create_joker(JokerKind::HangingChad));
     let mut hand = Vec::new();
     for suit in [Suit::Hearts, Suit::Spades] {
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::King,
             suit,
             Enhancement::None,
@@ -2287,7 +2287,7 @@ fn photograph_ignores_excluded_faces_and_boosts_only_first_scoring_face() {
         state.jokers.add(Joker::create_joker(JokerKind::Photograph));
         let mut hand = Vec::new();
         for (rank, suit) in ranks.iter().zip(suits) {
-            hand.push(state.deck.register_card(card(
+            hand.push(state.deck.add_card(card(
                 *rank,
                 suit,
                 Enhancement::None,
@@ -2315,7 +2315,7 @@ fn dagger_growth_survives_later_hands_and_is_copied_without_duplicate_growth() {
     state.begin_blind_as(BlindKind::Small);
     for _ in 0..2 {
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -2332,7 +2332,7 @@ fn dagger_growth_survives_later_hands_and_is_copied_without_duplicate_growth() {
     state.jokers.add(victim);
     state.begin_blind_as(BlindKind::Big);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -2345,7 +2345,7 @@ fn dagger_growth_survives_later_hands_and_is_copied_without_duplicate_growth() {
     );
     state.begin_blind_as(BlindKind::Big);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(
+    hand.push(state.deck.add_card(card(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -2376,7 +2376,7 @@ fn dagger_growth_exceeds_one_byte_and_debuffed_dagger_does_not_consume() {
         state.update_jokers(UpdateEvent::BlindSelected { is_boss: false });
         assert_eq!(state.jokers.as_slice().len(), if debuffed { 2 } else { 1 });
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(
+        hand.push(state.deck.add_card(card(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,

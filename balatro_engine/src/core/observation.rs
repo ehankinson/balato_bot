@@ -505,8 +505,8 @@ fn encode_deck(game: &Game, observation: &mut Observation) -> Result<(), Observa
     let mut entries = Vec::new();
     let uncertain = game.state.composition_uncertain;
     let mut unknown = 0i64;
-    let draw_slots = game.state.deck.cards();
-    let drawn = draw_slots.into_iter().map(|card| (!uncertain, card));
+    let remaning_cards_in_deck = game.state.deck.cards();
+    let drawn = remaning_cards_in_deck.into_iter().map(|card| (!uncertain, card));
     let held = game.hand().iter().map(|entry| {
         let card = game.state.deck.card(entry.slot).expect("live hand slot");
         (!uncertain || !card.is_face_down(), card)

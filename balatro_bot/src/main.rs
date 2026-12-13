@@ -5,7 +5,7 @@ use chacha20::ChaCha12Rng;
 use rand::SeedableRng;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::calculation::{poker::generate_possible_hands, score::highest_scoring_hand};
+use crate::calculation::{poker::generate_possible_hands, score::build_card_hand_scoring_map};
 
 fn main() {
     let seed = SystemTime::now()

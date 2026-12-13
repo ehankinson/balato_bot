@@ -21,7 +21,7 @@ fn score_mult(g: &mut Game) -> f32 {
     g.state.begin_blind_as(BlindKind::Small);
     g.state.blind.score_requirement = u64::MAX;
     let mut h = Vec::new();
-    h.push(g.state.deck.register_card(Card::new(
+    h.push(g.state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,

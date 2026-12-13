@@ -7,176 +7,87 @@ pub(crate) struct PokerHandResult {
     pub(crate) scoring_card_indices: Vec<usize>,
 }
 
-/// Naively determines the strongest poker hand and which input cards score it.
-///
-/// This first version ignores seals and editions. Wild cards count toward
-/// every suit for flush detection while retaining their stored rank.
-pub(crate) fn determine_poker_hand(
-    card_ids: &[u16],
-    modifiers: JokerModifiers,
-) -> Option<PokerHandResult> {
-    if card_ids.is_empty() {
-        return None;
+// TODO: Need to add joker checking, for four fingers and shortcut...
+pub fn determine_poker_hand(hand: &[u16; 5]) -> PokerHand {
+    let card_count = hand.iter().filter(|card| **card > 0).count();
+    if card_count == 0 {
+        panic!("This should be impossible, if the hand contains 0 cards something is wrong")
     }
 
-    let mut rank_indices: [Vec<usize>; 15] = std::array::from_fn(|_| Vec::new());
-    let mut suit_indices: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
-    let mut rank_counts = [0_u8; 15];
-    let mut suit_counts = [0_u8; 4];
-    let mut rank_mask = 0_u16;
-    let mut suit_rank_masks = [0_u16; 4];
+    if card_count == 1 {
+        return PokerHand::HighCard;
+    }
 
-    let mut stone_indices = Vec::new();
-    for (index, &card_id) in card_ids.iter().enumerate() {
-        if enhancement_from_id(card_id) == Enhancement::Stone as u8 {
-            stone_indices.push(index);
-            continue;
+    let mut rank_count = [0u8; 13];
+    for card in hand {
+        if *card == 0 {
+            break;
         }
-        let rank = Rank::from_card_id(card_id) as u8;
-        let suit = suit_from_id(card_id);
-        let rank_bit = 1_u16 << rank;
-        let is_wild = enhancement_from_id(card_id) == Enhancement::Wild as u8;
+        let rank = ((card >> 11) - 2) as usize;
+        rank_count[rank] += 1;
+    }
 
-        rank_counts[rank as usize] += 1;
-        rank_indices[rank as usize].push(index);
-        rank_mask |= rank_bit;
+    let hand = if card_count < 5 {
+        let hand = match card_count {
+            2 => PokerHand::Pair,
+            3 => PokerHand::ThreeOfAKind,
+            4 => {
+                let poker_hand = if rank_count.contains(&4u8) {
+                    PokerHand::FourOfAKind
+                } else {
+                    PokerHand::TwoPair
+                };
 
-        if is_wild || modifiers.smeared_suits {
-            for suit_index in 0..suit_indices.len() {
-                if !is_wild && suit_index / 2 != suit as usize / 2 {
-                    continue;
-                }
-                suit_counts[suit_index] += 1;
-                suit_indices[suit_index].push(index);
-                suit_rank_masks[suit_index] |= rank_bit;
+                poker_hand
             }
-        } else {
-            suit_counts[suit as usize] += 1;
-            suit_indices[suit as usize].push(index);
-            suit_rank_masks[suit as usize] |= rank_bit;
+            _ => panic!("Shouldn't be able to reach this branch"),
+        };
+
+        hand
+    } else {
+        // 0000 is_flush | is_straigh | is_full_house | is_five_of_a_kind
+        let mut bools = 0u8;
+        for rank in rank_count {
+            if rank == 0 {
+                continue;
+            }
+
+            let shift_amount = match rank {
+                2 | 3 => 1,
+                1 => 2,
+                5 => 0,
+                _ => panic!("This should be impossible"),
+            };
+
+            bools = bools | 0b1 << shift_amount;
+            break;
         }
-    }
 
-    let required = if modifiers.four_fingers { 4 } else { 5 };
-    let flush_suit = suit_counts
-        .iter()
-        .enumerate()
-        .filter(|(_, count)| **count >= required)
-        .max_by_key(|(suit, count)| (**count, std::cmp::Reverse(*suit)))
-        .map(|(suit, _)| suit);
-    let has_five = rank_counts.iter().any(|&count| count >= 5);
-    let has_four = rank_counts.iter().any(|&count| count >= 4);
-    let has_three = rank_counts.iter().any(|&count| count >= 3);
-    let pair_count = rank_counts.iter().filter(|&&count| count >= 2).count();
-    let straight = straight_ranks(rank_mask, modifiers.straight_gaps, required);
-    let straight_flush = if modifiers.four_fingers {
-        flush_suit.and_then(|suit| straight.clone().map(|ranks| (suit, ranks)))
-    } else {
-        flush_suit.and_then(|suit| {
-            straight_ranks(suit_rank_masks[suit], modifiers.straight_gaps, required)
-                .map(|ranks| (suit, ranks))
-        })
+        let mut suit_count = [0u8; 4];
+        for card in hand {
+            let suit = ((card >> 9) & 0b11) as usize;
+            suit_count[suit] += 1;
+            if suit_count[suit] == 5 {
+                bools = bools | 0b1 << 3;
+                break;
+            }
+        }
+
+        let hand = match bools {
+            0b1000 => PokerHand::Flush,
+            0b1100 => PokerHand::StraightFlush,
+            0b1010 => PokerHand::FlushHouse,
+            0b1001 => PokerHand::FlushFive,
+            0b0100 => PokerHand::Straight,
+            0b0010 => PokerHand::FullHouse,
+            0b0001 => PokerHand::FiveOfAKind,
+            _ => panic!("This bools shouldn't exist"),
+        };
+
+        hand
     };
 
-    let (hand, mut scoring_card_indices) = if flush_suit.is_some() && has_five {
-        (
-            PokerHand::FlushFive,
-            rank_indices
-                .iter()
-                .find(|indices| indices.len() >= 5)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    } else if flush_suit.is_some() && has_three && pair_count >= 2 {
-        (
-            PokerHand::FlushHouse,
-            full_house_indices(&rank_indices, &rank_counts),
-        )
-    } else if has_five {
-        (
-            PokerHand::FiveOfAKind,
-            rank_indices
-                .iter()
-                .find(|indices| indices.len() >= 5)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    } else if let Some((suit, ranks)) = straight_flush {
-        let mut indices = suit_indices[suit].clone();
-        indices.extend(sequence_indices(
-            &(0..card_ids.len()).collect::<Vec<_>>(),
-            &rank_indices,
-            &ranks,
-        ));
-        indices.sort_unstable();
-        indices.dedup();
-        (PokerHand::StraightFlush, indices)
-    } else if has_four {
-        (
-            PokerHand::FourOfAKind,
-            rank_indices
-                .iter()
-                .find(|indices| indices.len() >= 4)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    } else if has_three && pair_count >= 2 {
-        (
-            PokerHand::FullHouse,
-            full_house_indices(&rank_indices, &rank_counts),
-        )
-    } else if let Some(suit) = flush_suit {
-        (PokerHand::Flush, suit_indices[suit].clone())
-    } else if let Some(ranks) = straight {
-        (
-            PokerHand::Straight,
-            sequence_indices(
-                &(0..card_ids.len()).collect::<Vec<_>>(),
-                &rank_indices,
-                &ranks,
-            ),
-        )
-    } else if has_three {
-        (
-            PokerHand::ThreeOfAKind,
-            rank_indices
-                .iter()
-                .find(|indices| indices.len() >= 3)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    } else if pair_count >= 2 {
-        (
-            PokerHand::TwoPair,
-            rank_indices
-                .iter()
-                .filter(|indices| indices.len() >= 2)
-                .flat_map(|indices| indices.iter().copied())
-                .collect(),
-        )
-    } else if pair_count == 1 {
-        (
-            PokerHand::Pair,
-            rank_indices
-                .iter()
-                .find(|indices| indices.len() >= 2)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    } else {
-        let indices = rank_indices
-            .iter()
-            .rfind(|indices| !indices.is_empty())
-            .map(|indices| vec![indices[0]])
-            .unwrap_or_default();
-        (PokerHand::HighCard, indices)
-    };
-
-    scoring_card_indices.extend(stone_indices);
-    Some(PokerHandResult {
-        hand,
-        scoring_card_indices,
-    })
+    hand
 }
 
 fn full_house_indices(rank_indices: &[Vec<usize>; 15], rank_counts: &[u8; 15]) -> Vec<usize> {

@@ -1,6 +1,6 @@
 use itertools::{Itertools, iproduct};
 
-use balatro_engine::{BASE_HAND_SCORES, Deck, Hand, PokerHand, Rank, Suit};
+use balatro_engine::{BASE_HAND_SCORES, Card, Deck, PokerHand, Rank, Suit};
 use strum::IntoEnumIterator;
 
 const VALID_STRAIGHTS: [Rank; 14] = [
@@ -30,27 +30,26 @@ fn hand_value() -> [u32; 12] {
     hand_values
 }
 
-pub fn card_probability(hand: Hand, deck: Deck) {
-    // Frist lets calculate the current scoring value of the cards in hand
-    for card in hand.cards() {
-        println!("{card}")
-    }
-}
+// pub fn card_probability(hand: Hand, deck: Deck) {
+//     // Frist lets calculate the current scoring value of the cards in hand
+//     for card in hand.cards() {
+//         println!("{card}")
+//     }
+// }
 
 fn generate_n_of_a_kind(hand: &Vec<u16>, k: usize, possible_hands: &mut Vec<[u16; 5]>) {
-    let cards = hand.cards();
-    for card in cards {
-        let rank = card.rank();
-        let rank_cards: Vec<u16> = cards
-            .iter()
-            .filter(|card| card.rank() == rank)
-            .map(|card| card.id())
-            .collect();
-        if rank_cards.len() < k {
+    let mut rank_count = vec![vec![0u16; hand.len()]; 13];
+    for card in hand {
+        let rank = Card::get_rank(card);
+        rank_count[rank as usize].push(*card);
+    }
+
+    for cards in rank_count {
+        if cards.len() < k {
             continue;
         }
 
-        possible_hands.extend(rank_cards.iter().copied().combinations(k).map(|combo| {
+        possible_hands.extend(cards.iter().copied().combinations(k).map(|combo| {
             let mut result = [0u16; 5];
             result[..k].copy_from_slice(&combo);
             result
@@ -59,10 +58,9 @@ fn generate_n_of_a_kind(hand: &Vec<u16>, k: usize, possible_hands: &mut Vec<[u16
 }
 
 fn generate_flush(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
-    let cards = hand.cards();
     let mut suits = [0u16; 4];
-    for card in cards {
-        suits[card.suit() as usize] += 1;
+    for card in hand {
+        suits[Card::get_suit(card) as usize] += 1;
     }
 
     for suit in Suit::iter() {
@@ -70,14 +68,8 @@ fn generate_flush(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
             continue;
         }
 
-        let suit_cards: Vec<u16> = cards
-            .iter()
-            .filter(|card| card.suit() == suit as u16)
-            .map(|card| card.id())
-            .collect();
-
         possible_hands.extend(
-            suit_cards
+            suits
                 .iter()
                 .copied()
                 .combinations(5)
@@ -111,8 +103,7 @@ fn generate_flush(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
 }
 
 fn generate_straights(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
-    let cards = hand.cards();
-    let mut values: Vec<Vec<u16>> = vec![Vec::<u16>::new(); 5];
+    let mut values: Vec<Vec<u16>> = vec![vec![0; hand.len()]; 5];
     for i in 5..15 {
         for val in &mut values {
             val.clear();
@@ -125,13 +116,13 @@ fn generate_straights(hand: &Vec<u16>, possible_hands: &mut Vec<[u16; 5]>) {
             rank_indecies[*rank as usize - 2] = index + 1;
         }
 
-        for card in cards {
-            let index = rank_indecies[card.rank() as usize - 2];
+        for card in hand {
+            let index = rank_indecies[Card::get_rank(card) as usize - 2];
             if index > 0 {
                 if values[index - 1].is_empty() {
                     straight_count += 1;
                 }
-                values[index - 1].push(card.id());
+                values[index - 1].push(*card);
             }
         }
 
@@ -214,8 +205,8 @@ pub fn generate_possible_hands(possible_hands: &mut Vec<[u16; 5]>, hand: &Vec<u1
     generate_straights(&hand, possible_hands);
 
     let mut rank_count: [Vec<u16>; 13] = Default::default();
-    for card in hand.cards() {
-        rank_count[card.rank() as usize - 2].push(card.id());
+    for card in hand {
+        rank_count[Card::get_rank(card) as usize - 2].push(*card);
     }
 
     generate_two_pair(possible_hands, &rank_count);

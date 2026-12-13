@@ -1,3 +1,5 @@
+use chacha20::ChaCha12Rng;
+use rand::seq::index::sample;
 use strum_macros::EnumIter;
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, EnumIter)]
@@ -260,6 +262,19 @@ pub(crate) enum BossBlinds {
     VioletVessel = 26,
     CrimsonHeart = 27,
     CeruleanBell = 28,
+}
+
+impl BossBlinds {
+    pub fn apply_hook_discard(held_cards: &mut Vec<u16>, rng: &mut ChaCha12Rng) -> Vec<u16> {
+        let count = held_cards.len().min(2);
+        let mut indices = sample(rng, held_cards.len(), count).into_vec();
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+
+        indices
+            .into_iter()
+            .map(|index| held_cards.remove(index))
+            .collect()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

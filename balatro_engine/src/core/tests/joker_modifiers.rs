@@ -23,7 +23,7 @@ fn state_with(kinds: &[JokerKind]) -> GameState {
 fn play(state: &mut GameState, cards: &[Card]) -> ScoreResult {
     let mut hand = Vec::new();
     for card in cards {
-        hand.push(state.deck.register_card(card.clone()));
+        hand.push(state.deck.add_card(card.clone()));
     }
     state
         .play_hand(&mut hand, (0..cards.len()).collect())
@@ -111,7 +111,7 @@ fn pareidolia_applies_to_discard_economy_and_ride_the_bus_updates() {
     let mut state = state_with(&[JokerKind::Pareidolia, JokerKind::Faceless]);
     let mut hand = Vec::new();
     for rank in [Rank::Two, Rank::Three, Rank::Four] {
-        hand.push(state.deck.register_card(card(rank, Suit::Clubs)));
+        hand.push(state.deck.add_card(card(rank, Suit::Clubs)));
     }
     let before = state.money;
     state
@@ -460,8 +460,8 @@ fn pareidolia_applies_to_held_economy_and_plant_blocks_it() {
             state.begin_blind_as(BlindKind::Boss(BossBlinds::Plante));
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(Rank::Two, Suit::Clubs)));
-        hand.push(state.deck.register_card(card(Rank::Three, Suit::Hearts)));
+        hand.push(state.deck.add_card(card(Rank::Two, Suit::Clubs)));
+        hand.push(state.deck.add_card(card(Rank::Three, Suit::Hearts)));
         let before = state.money;
         state.play_hand(&mut hand, vec![0]).unwrap();
         assert_eq!(state.money - before, if plant { 0 } else { 2 });
@@ -494,7 +494,7 @@ fn shortcut_is_used_by_burnt_jokers_discard_hand_detection() {
                 Suit::Hearts,
             ])
         {
-            hand.push(state.deck.register_card(card(*rank, suit)));
+            hand.push(state.deck.add_card(card(*rank, suit)));
         }
         state
             .discard_selected_cards(&mut hand, vec![0, 1, 2, 3, 4])
@@ -618,8 +618,8 @@ fn selling_face_and_suit_modifiers_recalculates_debuffs_on_already_held_cards() 
         let mut state = state_with(&[modifier]);
         state.begin_blind_as(BlindKind::Boss(boss));
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(rank, suit)));
-        hand.push(state.deck.register_card(card(rank, suit)));
+        hand.push(state.deck.add_card(card(rank, suit)));
+        hand.push(state.deck.add_card(card(rank, suit)));
         state.play_hand(&mut hand, vec![0]).unwrap();
         assert!(hand::resolve(&hand, &state.deck)[0].is_debuffed());
         state.sell_joker(0).unwrap();
@@ -778,9 +778,9 @@ fn pareidolia_does_not_change_ranks_or_rank_specific_joker_conditions() {
         JokerKind::Triboulet,
     ]);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(card(Rank::Two, Suit::Clubs)));
-    hand.push(state.deck.register_card(card(Rank::Three, Suit::Hearts)));
-    hand.push(state.deck.register_card(card(Rank::Four, Suit::Spades)));
+    hand.push(state.deck.add_card(card(Rank::Two, Suit::Clubs)));
+    hand.push(state.deck.add_card(card(Rank::Three, Suit::Hearts)));
+    hand.push(state.deck.add_card(card(Rank::Four, Suit::Spades)));
     let score = state.play_hand(&mut hand, vec![0, 1]).unwrap();
     assert_eq!(score.hand, PokerHand::HighCard);
     assert_eq!((score.chips, score.mult), (8, 1.0));

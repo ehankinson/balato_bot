@@ -1,5 +1,6 @@
 pub(crate) mod action;
 pub(crate) mod batch;
+pub(crate) mod better_blind;
 pub(crate) mod blind;
 pub(crate) mod blind_selector;
 pub(crate) mod boss_blind;

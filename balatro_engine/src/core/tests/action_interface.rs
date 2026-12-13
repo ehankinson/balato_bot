@@ -216,7 +216,7 @@ fn reordered_jokers_change_blueprint_scoring_through_game_dispatch() {
             game.state.jokers.add(Joker::create_joker(kind));
         }
         game.hand = Vec::new();
-        game.hand.push(game.state.deck.register_card(Card::new(
+        game.hand.push(game.state.deck.add_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -270,7 +270,7 @@ fn hand_indices_do_not_wrap_at_256() {
     let mut game = game_at(DecisionPoint::PlayingHand);
     game.hand = Vec::new();
     for _ in 0..300 {
-        game.hand.push(game.state.deck.register_card(Card::new(
+        game.hand.push(game.state.deck.add_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -473,7 +473,7 @@ fn pack_skip_and_failure_preserve_the_remaining_choice_until_commit() {
         .unwrap();
     game.state.blind.score_requirement = u64::MAX;
     game.hand = Vec::new();
-    game.hand.push(game.state.deck.register_card(Card::new(
+    game.hand.push(game.state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -1026,7 +1026,7 @@ fn pack_generated_cards_update_hologram_through_the_existing_deck_event() {
         .unwrap();
     game.state.blind.score_requirement = u64::MAX;
     game.hand = Vec::new();
-    game.hand.push(game.state.deck.register_card(Card::new(
+    game.hand.push(game.state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,

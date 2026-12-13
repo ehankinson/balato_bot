@@ -10,7 +10,7 @@ fn card(rank: Rank, suit: Suit, enhancement: Enhancement, seal: Seal) -> Card {
 fn hand_of(state: &mut GameState, cards: impl IntoIterator<Item = Card>) -> Vec<HandCard> {
     let mut hand = Vec::new();
     for card in cards {
-        hand.push(state.deck.register_card(card));
+        hand.push(state.deck.add_card(card));
     }
     hand
 }

@@ -462,8 +462,8 @@ fn ordinary_deck_construction_leaves_shuffling_to_the_game() {
 fn updating_bonuses_preserves_the_packed_lookup_and_other_occurrences() {
     let mut rng = ChaCha12Rng::seed_from_u64(907);
     let mut deck = Deck::new(Decks::Red, &mut rng);
-    let mut first = deck.register_card(plain_card());
-    let second = deck.register_card(plain_card());
+    let mut first = deck.add_card(plain_card());
+    let second = deck.add_card(plain_card());
     let slots = deck.matching_slots(first.information).unwrap().clone();
     let result = deck.update_card(&mut first, |card| {
         card.scoring_values_mut().chips += 5.0;

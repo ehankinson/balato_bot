@@ -186,6 +186,26 @@ impl Card {
         self.card_information & 0b11
     }
 
+    pub fn get_rank(id: &u16) -> u16 {
+        id >> 11
+    }
+
+    pub fn get_suit(id: &u16) -> u16 {
+        (id >> 9) & 0b11
+    }
+
+    pub fn get_enhancement(id: &u16) -> u16 {
+        (id >> 5) & 0b1111
+    }
+
+    pub fn get_seal(id: &u16) -> u16 {
+        (id >> 2) & 0b111
+    }
+
+    pub fn get_edition(id: &u16) -> u16 {
+        id & 0b11
+    }
+
     pub fn was_played_in_ante(&self, ante: u8) -> bool {
         self.last_played_ante == Some(ante)
     }

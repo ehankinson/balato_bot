@@ -1,9 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 
+use crate::Suit;
 use crate::core::card::Card;
 use crate::core::enums::{ALL_RANKS, ALL_SUITS, Decks, Edition, Enhancement, Rank, Seal};
 use crate::core::hand::HandCard;
 use chacha20::ChaCha12Rng;
+use rand::RngExt;
 use rand::prelude::IndexedRandom;
 use rand::seq::SliceRandom;
 
@@ -15,17 +17,14 @@ pub struct Deck {
     deck_type: Decks,
     cards: Vec<Card>,
     card_id_to_card: HashMap<u16, VecDeque<usize>>,
-    card_order: Vec<usize>,
+    card_order: VecDeque<usize>,
 }
 
 impl Deck {
     pub fn new(deck_type: Decks, rng: &mut ChaCha12Rng) -> Deck {
         let (cards, card_id_to_card) = Self::build_cards(&deck_type, rng);
-        let card_order = cards
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, card)| (card.id() != 0).then_some(slot))
-            .collect();
+        let card_order = (0..DECK_SIZE).collect();
+
         Deck {
             deck_type,
             cards,
@@ -34,149 +33,175 @@ impl Deck {
         }
     }
 
+    pub fn get_borrowed_card_from_card_id(&mut self, id: &u16) -> &Card {
+        let queue = self.card_id_to_card.get_mut(id).expect("Invalid Card ID");
+        let card_index = queue.pop_front().expect("Card ID entry has no cards");
+        queue.push_back(card_index);
+        &self.cards[card_index]
+    }
+
+    fn get_card_from_card_id(&mut self, id: &u16) -> &mut Card {
+        let queue = self.card_id_to_card.get_mut(id).expect("Invalid Card ID");
+        let card_index = queue.pop_front().expect("Card ID entry has no cards");
+        queue.push_back(card_index);
+        &mut self.cards[card_index]
+    }
+
     pub fn shuffle(&mut self, rng: &mut ChaCha12Rng) {
-        self.card_order.shuffle(rng);
+        self.card_order.make_contiguous().shuffle(rng);
     }
 
-    /// Make all surviving stored cards available for another blind.
-    pub fn reset_draw_order(&mut self) {
-        self.card_order = self
-            .cards
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, card)| (card.id() != 0).then_some(slot))
-            .collect();
-    }
+    pub fn add_card_to_deck(&mut self, card: Card) {
+        let card_id = card.id();
 
-    /// Store a new card, returning its identity for direct addition to a hand.
-    pub fn register_card(&mut self, card: Card) -> HandCard {
-        assert_ne!(card.id(), 0, "empty cards cannot be added");
-        let slot = self
-            .cards
-            .iter()
-            .position(|card| card.id() == 0)
-            .unwrap_or_else(|| {
-                let length = self.cards.len();
-                self.cards.resize_with(length + 16, Card::default);
-                length
-            });
-        let information = card.id();
-        self.card_id_to_card
-            .entry(information)
-            .or_default()
-            .push_back(slot);
-        self.cards[slot] = card;
-        HandCard { information, slot }
-    }
+        let index = if let Some(position) = self.cards.iter().position(|card| card.id() == 0) {
+            self.cards[position] = card;
+            position
+        } else {
+            let index = self.cards.len();
+            self.cards.push(card);
+            self.card_order.push_back(index);
+            index
+        };
 
-    pub fn add_card_to_deck(&mut self, card: Card) -> HandCard {
-        let entry = self.register_card(card);
-        self.card_order.push(entry.slot);
-        entry
-    }
-
-    pub fn remove_card_from_deck(&mut self, entry: HandCard) -> Option<Card> {
-        let id = self.card(entry.slot)?.id();
-        let slots = self.card_id_to_card.get_mut(&id).unwrap();
-        slots.retain(|&slot| slot != entry.slot);
-        if slots.is_empty() {
-            self.card_id_to_card.remove(&id);
-        }
-        self.card_order.retain(|&slot| slot != entry.slot);
-        Some(std::mem::replace(
-            &mut self.cards[entry.slot],
-            Card::default(),
-        ))
-    }
-
-    /// Apply a card change, then update its packed lookup and the caller's entry.
-    pub fn update_card<R>(
-        &mut self,
-        entry: &mut HandCard,
-        update: impl FnOnce(&mut Card) -> R,
-    ) -> Option<R> {
-        let card = self
-            .cards
-            .get_mut(entry.slot)
-            .filter(|card| card.id() != 0)?;
-        let old_id = card.id();
-        let result = update(card);
-        entry.information = card.id();
-        if old_id != entry.information {
-            let slots = self.card_id_to_card.get_mut(&old_id).unwrap();
-            slots.retain(|&slot| slot != entry.slot);
-            if slots.is_empty() {
-                self.card_id_to_card.remove(&old_id);
-            }
+        if !self.card_id_to_card.contains_key(&card_id) {
             self.card_id_to_card
-                .entry(entry.information)
+                .insert(card_id, VecDeque::from([index]));
+        } else {
+            self.card_id_to_card
+                .entry(card_id)
                 .or_default()
-                .push_back(entry.slot);
+                .push_back(index);
         }
-        Some(result)
     }
 
-    pub fn draw_cards(&mut self, amount: usize) -> Vec<HandCard> {
-        (0..amount.min(self.card_order.len()))
-            .map(|_| {
-                let slot = self.card_order.pop().unwrap();
-                HandCard {
-                    information: self.cards[slot].id(),
-                    slot,
-                }
-            })
-            .collect()
-    }
+    pub fn remove_card_from_deck(&mut self, card: Card) {
+        let card_id = card.id();
 
-    /// Draw a specific position without changing any other stored card.
-    pub fn take_draw_card(&mut self, position: usize) -> Option<HandCard> {
-        if position >= self.card_order.len() {
-            return None;
+        let position = self
+            .cards
+            .iter()
+            .position(|card| card.id() == card_id)
+            .expect("Can't delete a card that doesn't exist");
+
+        self.cards[position] = Card::default();
+
+        let card_index_queue = self
+            .card_id_to_card
+            .get_mut(&card_id)
+            .expect("There should be a card in the map");
+
+        if card_index_queue.len() > 0 {
+            card_index_queue.remove(position);
         }
-        let slot = self.card_order.remove(position);
-        Some(HandCard {
-            information: self.cards[slot].id(),
-            slot,
-        })
     }
 
-    pub fn card(&self, slot: usize) -> Option<&Card> {
-        self.cards.get(slot).filter(|card| card.id() != 0)
+    pub fn draw_cards(&mut self, amount: usize) -> Vec<u16> {
+        let mut hand = vec![0; amount];
+        let mut count = 0;
+        while count < amount {
+            let index = self
+                .card_order
+                .pop_front()
+                .expect("There are no cards in the order");
+
+            let card = &self.cards[index];
+            if card.id() == 0 {
+                continue;
+            }
+
+            hand[count] = card.id();
+            count += 1;
+        }
+
+        hand
+    }
+
+    pub fn update_card(
+        &mut self,
+        card_id: &u16,
+        rank: Option<Rank>,
+        suit: Option<Suit>,
+        enhancement: Option<Enhancement>,
+        edition: Option<Edition>,
+        seal: Option<Seal>,
+    ) {
+        let card_index = self.pull_card_index_from_id(*card_id);
+        let card = &mut self.cards[card_index];
+
+        if let Some(rank_change) = rank {
+            card.set_rank(rank_change);
+        }
+
+        if let Some(suit_change) = suit {
+            card.set_suit(suit_change);
+        }
+
+        if let Some(enhancement_change) = enhancement {
+            card.set_enhancement(enhancement_change);
+        }
+
+        if let Some(edition_change) = edition {
+            card.set_edition(edition_change);
+        }
+
+        if let Some(seal_change) = seal {
+            card.set_seal(seal_change);
+        }
+
+        let new_card_id = card.card_information;
+
+        if new_card_id == *card_id {
+            return; // Nothing has changed here
+        }
+
+        let old_queue = self
+            .card_id_to_card
+            .get_mut(card_id)
+            .expect("Updated card must have an old lookup entry");
+
+        old_queue.retain(|&slot| slot != card_index);
+
+        if old_queue.is_empty() {
+            self.card_id_to_card.remove(card_id);
+        }
+
+        self.card_id_to_card
+            .entry(new_card_id)
+            .or_default()
+            .push_back(card_index);
+    }
+
+    fn pull_card_index_from_id(&mut self, card_id: u16) -> usize {
+        let queue = self
+            .card_id_to_card
+            .get_mut(&card_id)
+            .expect("We have a card ID, yet missing a queue");
+        let index = queue
+            .pop_front()
+            .expect("We have a queue with a card, yet no index??");
+        queue.push_back(index);
+        index
     }
 
     pub fn matching_slots(&self, information: u16) -> Option<&VecDeque<usize>> {
         self.card_id_to_card.get(&information)
     }
 
-    pub fn draw_order(&self) -> &[usize] {
-        &self.card_order
-    }
-    pub fn cards(&self) -> Vec<&Card> {
-        self.card_order
-            .iter()
-            .map(|&slot| &self.cards[slot])
-            .collect()
-    }
-    pub(crate) fn card_slots(&self) -> impl Iterator<Item = (usize, &Card)> {
-        self.cards
-            .iter()
-            .enumerate()
-            .filter(|(_, card)| card.id() != 0)
-    }
-    pub fn owned_cards(&self) -> impl Iterator<Item = &Card> {
-        self.cards.iter().filter(|card| card.id() != 0)
-    }
     pub fn deck_type(&self) -> Decks {
         self.deck_type
     }
+
     pub fn size(&self) -> u16 {
         self.card_order.len() as u16
     }
+
     pub fn clear_debuffs(&mut self) {
         for card in &mut self.cards {
             card.set_debuffed(false);
         }
     }
+
     pub fn clear_play_history(&mut self) {
         for card in &mut self.cards {
             card.clear_play_history();
@@ -189,9 +214,11 @@ impl Deck {
     ) -> (Vec<Card>, HashMap<u16, VecDeque<usize>>) {
         let mut playing_cards = vec![Card::default(); 64];
         let mut card_id_to_card: HashMap<u16, VecDeque<usize>> = HashMap::new();
+
         let is_erratic = *deck_type == Decks::Erratic;
         let is_checkered = *deck_type == Decks::Checkered;
         let is_abandoned = *deck_type == Decks::Abandoned;
+
         for card_index in 0..DECK_SIZE {
             let info_mod = card_index % 13;
             let mut info_div = card_index / 13;
@@ -220,18 +247,9 @@ impl Deck {
                 .entry(card.id())
                 .or_default()
                 .push_back(card_index);
+
             playing_cards[card_index] = card;
         }
         (playing_cards, card_id_to_card)
-    }
-}
-impl std::fmt::Display for Deck {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:?} Deck with {} cards",
-            self.deck_type,
-            self.owned_cards().count()
-        )
     }
 }

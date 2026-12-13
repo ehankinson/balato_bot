@@ -26,9 +26,9 @@ use rand::{RngExt, SeedableRng};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandScore {
-    pub level: u64,
-    pub chips: u16,
-    pub mult: u16,
+    pub level: u16,
+    pub chips: f64,
+    pub mult: f64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,63 +43,63 @@ pub(crate) struct BlindPayout {
 pub const BASE_HAND_SCORES: [HandScore; 12] = [
     HandScore {
         level: 1,
-        chips: 5,
-        mult: 1,
+        chips: 5.0,
+        mult: 1.0,
     },
     HandScore {
         level: 1,
-        chips: 10,
-        mult: 2,
+        chips: 10.0,
+        mult: 2.0,
     },
     HandScore {
         level: 1,
-        chips: 30,
-        mult: 3,
+        chips: 30.0,
+        mult: 3.0,
     },
     HandScore {
         level: 1,
-        chips: 60,
-        mult: 7,
+        chips: 60.0,
+        mult: 7.0,
     },
     HandScore {
         level: 1,
-        chips: 120,
-        mult: 12,
+        chips: 120.0,
+        mult: 12.0,
     },
     HandScore {
         level: 1,
-        chips: 20,
-        mult: 2,
+        chips: 20.0,
+        mult: 2.0,
     },
     HandScore {
         level: 1,
-        chips: 30,
-        mult: 4,
+        chips: 30.0,
+        mult: 4.0,
     },
     HandScore {
         level: 1,
-        chips: 35,
-        mult: 4,
+        chips: 35.0,
+        mult: 4.0,
     },
     HandScore {
         level: 1,
-        chips: 40,
-        mult: 4,
+        chips: 40.0,
+        mult: 4.0,
     },
     HandScore {
         level: 1,
-        chips: 100,
-        mult: 8,
+        chips: 100.0,
+        mult: 8.0,
     },
     HandScore {
         level: 1,
-        chips: 140,
-        mult: 14,
+        chips: 140.0,
+        mult: 14.0,
     },
     HandScore {
         level: 1,
-        chips: 160,
-        mult: 16,
+        chips: 160.0,
+        mult: 16.0,
     },
 ];
 
@@ -141,6 +141,8 @@ impl GameCounters {
 }
 
 pub struct GameState {
+    pub hands: u8,
+    pub dicards: u8,
     pub(crate) blind: BlindState,
     pub(crate) blind_selector: BlindSelector,
     pub(crate) deck: Deck,
@@ -915,7 +917,7 @@ impl GameState {
                                 .expect("a played-card copy requires the current hand")
                                 .push(
                                     self.deck
-                                        .register_card(self.deck.card(card.slot).unwrap().clone()),
+                                        .add_card(self.deck.card(card.slot).unwrap().clone()),
                                 );
                             self.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
                         }
@@ -1935,6 +1937,7 @@ impl Game {
             return Err(DecisionError::InvalidBlindChoice);
         }
 
+        self.state.deck.shuffle(&mut self.state.rng);
         self.play_blind(kind);
         self.state.resolve_blind_end(&mut self.hand);
         self.decision_point = if (self.hand.is_empty() || self.state.blind.hands_remaining == 0)

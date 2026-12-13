@@ -1,6 +1,7 @@
 use chacha20::ChaCha12Rng;
 use rand::prelude::{IndexedRandom, IteratorRandom, RngExt, SliceRandom};
 
+use crate::core::better_blind::ScoringCardGroups;
 use crate::core::blind::BlindState;
 use crate::core::card::Card;
 use crate::core::deck::Deck;
@@ -20,7 +21,7 @@ pub(crate) struct JokerContext<'a> {
     starting_deck_size: u16,
     pub(crate) money: &'a mut i16,
     pub(crate) counters: &'a mut GameCounters,
-    pub(crate) most_played_hand: Option<PokerHand>,
+    pub(crate) most_played_hand: PokerHand,
     pub(crate) rng: &'a mut ChaCha12Rng,
     joker_count: usize,
     joker_capacity: usize,
@@ -118,9 +119,11 @@ impl<'a> JokerContext<'a> {
 /// One-shot events. All payloads borrow the current game objects so dispatch
 /// does not clone cards or hands.
 pub enum TriggerEvent<'a> {
+    // TODO: Need to remove this 'HandPlayed' since all the jokers that utilize this should of been under the
+    // BeforePlayedCards Event, Currently that BeforePlayedCards event does nothing...
     HandPlayed {
-        played_cards: &'a [Card],
-        scoring_card_indices: &'a [usize],
+        selected_cards: &'a [u16],
+        card_groups: &'a ScoringCardGroups,
         hand_type: PokerHand,
     },
     PlayedCard {
@@ -142,8 +145,7 @@ pub enum TriggerEvent<'a> {
         is_discard_action: bool,
     },
     BeforePlayedCards {
-        played_cards: &'a [Card],
-        held_cards: &'a [Card],
+        card_groups: &'a ScoringCardGroups,
     },
     AfterHand {
         played_cards: &'a [Card],
@@ -175,9 +177,9 @@ pub enum UpdateEvent<'a> {
         is_boss: bool,
     },
     HandCompleted {
-        played_cards: &'a [Card],
+        played_cards: &'a [u16],
         scoring_card_indices: &'a [usize],
-        hand_type: Option<PokerHand>,
+        hand_type: PokerHand,
         hands_remaining: u8,
     },
     DeckChanged {
@@ -727,17 +729,6 @@ impl Jokers {
             .sum()
     }
 
-    #[cfg(test)]
-    pub fn initialize(&mut self, game_state: &mut GameState) {
-        self.update(UpdateEvent::RoundStarted, game_state);
-        self.update(
-            UpdateEvent::BlindCompleted {
-                is_boss: game_state.blind.kind.is_boss(),
-            },
-            game_state,
-        );
-    }
-
     pub fn as_slice(&self) -> &[Joker] {
         &self.jokers
     }
@@ -766,14 +757,6 @@ impl Jokers {
             apply_game_effect(&joker_effect, context, self);
             effect.merge(joker_effect);
         }
-        effect
-    }
-
-    #[cfg(test)]
-    pub fn update(&mut self, event: UpdateEvent<'_>, game_state: &mut GameState) -> JokerEffect {
-        std::mem::swap(self, &mut game_state.jokers);
-        let effect = game_state.update_jokers(event);
-        std::mem::swap(self, &mut game_state.jokers);
         effect
     }
 
@@ -1077,6 +1060,8 @@ impl Joker {
         mask
     }
 
+    // TODO: Will need to merge the trigger and update function into 1 big match statement for updating all of the jokers
+    // since the current extraction of all of this is making it really complicated everywhere else
     pub(crate) fn trigger(
         &mut self,
         event: &TriggerEvent<'_>,
@@ -1402,8 +1387,8 @@ impl Joker {
         context: &mut JokerContext<'_>,
     ) -> JokerEffect {
         let TriggerEvent::HandPlayed {
-            played_cards,
-            scoring_card_indices,
+            selected_cards,
+            card_groups,
             hand_type,
         } = event
         else {
@@ -1421,15 +1406,22 @@ impl Joker {
         }
         if self.kind == JokerKind::Vampire {
             if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
-                for &index in *scoring_card_indices {
-                    let card = &played_cards[index];
-                    if !card.is_debuffed() && card.enhancement() != Enhancement::None as u16 {
-                        data.x_mult += 0.1;
-                        effect.add_operation(JokerOperation::EnhancePlayedCard {
-                            index,
-                            enhancement: Enhancement::None,
-                        });
+                let deck = &mut context.deck;
+                let scoring_indices = &card_groups.scoring_played_cards;
+
+                for index in scoring_indices {
+                    let card_id = selected_cards[*index];
+
+                    if Card::get_enhancement(&card_id) == Enhancement::None as u16 {
+                        continue;
                     }
+                    let card = deck.get_borrowed_card_from_card_id(&card_id);
+                    if card.is_debuffed() {
+                        continue;
+                    }
+
+                    data.x_mult += 0.1;
+                    deck.update_card(&card_id, None, None, Some(Enhancement::None), None, None);
                 }
             }
             return effect;
@@ -1449,30 +1441,31 @@ impl Joker {
             return effect;
         };
         match self.kind {
-            JokerKind::DNA if played_cards.len() == 1 && context.blind.hands_played == 0 => {
+            JokerKind::DNA if selected_cards.len() == 1 && context.blind.hands_played == 0 => {
                 effect.add_operation(JokerOperation::CopyPlayedCard {
                     index: 0,
                     count: data.amount,
                 });
             }
             JokerKind::SixthSense
-                if played_cards.len() == 1
+                if selected_cards.len() == 1
                     && context.blind.hands_played == 0
-                    && played_cards[0].rank() == Rank::Six as u16 =>
+                    && Card::get_rank(&selected_cards[0]) == Rank::Six as u16 =>
             {
                 effect = generated_effect(data);
             }
             JokerKind::MidasMask => {
-                for (index, card) in played_cards.iter().enumerate() {
-                    if scoring_card_indices.contains(&index)
-                        && !card.is_debuffed()
-                        && context.modifiers.is_face(card)
-                    {
-                        effect.add_operation(JokerOperation::EnhancePlayedCard {
-                            index,
-                            enhancement: Enhancement::Gold,
-                        });
+                let deck = &mut context.deck;
+                let scoring_indices = &card_groups.scoring_played_cards;
+
+                for index in scoring_indices {
+                    let card_id = selected_cards[*index];
+                    let card = deck.get_borrowed_card_from_card_id(&card_id);
+                    if card.is_debuffed() || !card.is_face_card() {
+                        continue;
                     }
+                    
+                    deck.update_card(&card_id, None, None, Some(Enhancement::Gold), None, None);
                 }
             }
             _ => {}
@@ -1834,27 +1827,28 @@ impl Joker {
                 JokerKind::RideTheBus,
             ) => {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
-                    if scoring_card_indices.iter().any(|&index| {
-                        let card = &played_cards[index];
-                        !card.is_debuffed() && context.modifiers.is_face(card)
-                    }) {
+                    let played_face_card = scoring_card_indices.iter().any(|index| {
+                        let card_id = played_cards[index];
+                        let card = context.deck.get_borrowed_card_from_card_id(card_id);
+                        Rank::is_face_card(card_id) || card.is_face_card()
+                    });
+
+                    if played_face_card {
                         data.add_mult = 0;
                     } else {
                         data.add_mult += 1;
                     }
-                    effect.add_mult = data.add_mult as i32;
                 }
             }
             (
                 UpdateEvent::HandCompleted {
-                    hand_type: Some(PokerHand::Straight),
+                    hand_type: PokerHand::Straight,
                     ..
                 },
                 JokerKind::Runner,
             ) => {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.chips += 15;
-                    effect.chips = data.chips as i32;
                 }
             }
             (UpdateEvent::HandCompleted { played_cards, .. }, JokerKind::SquareJoker)
@@ -1862,13 +1856,11 @@ impl Joker {
             {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.chips += 4;
-                    effect.chips = data.chips as i32;
                 }
             }
             (UpdateEvent::HandCompleted { .. }, JokerKind::IceCream) => {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.chips = data.chips.saturating_sub(5);
-                    effect.chips = data.chips as i32;
                 }
             }
             (UpdateEvent::HandCompleted { .. }, JokerKind::Seltzer) => {
@@ -1971,7 +1963,6 @@ impl Joker {
             (UpdateEvent::HandCompleted { .. }, JokerKind::Green) => {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.add_mult += 1;
-                    effect.add_mult = data.add_mult as i32;
                 }
             }
             (UpdateEvent::DiscardActionCompleted, JokerKind::Green) => {
@@ -1999,7 +1990,6 @@ impl Joker {
                     } else {
                         data.x_mult += 0.2;
                     }
-                    effect.x_mult = data.x_mult;
                 }
             }
             (UpdateEvent::LuckyCardSucceeded, JokerKind::LuckyCat) => {
@@ -2068,14 +2058,13 @@ impl Joker {
             }
             (
                 UpdateEvent::HandCompleted {
-                    hand_type: Some(PokerHand::TwoPair),
+                    hand_type: PokerHand::TwoPair,
                     ..
                 },
                 JokerKind::SpareTrousers,
             ) => {
                 if let JokerStructure::Normal(JokerData::Scoring(data)) = &mut self.structure {
                     data.add_mult += 2;
-                    effect.add_mult = data.add_mult as i32;
                 }
             }
             (UpdateEvent::CardsDiscarded { cards }, JokerKind::Castle) => {

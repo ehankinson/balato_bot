@@ -1,5 +1,6 @@
+use crate::Deck;
 pub(crate) use crate::calculation::execute_hand::ScoreResult;
-use crate::calculation::execute_hand::execute_hand as execute_hand_impl;
+use crate::calculation::execute_hand::score_hand as execute_hand_impl;
 use crate::calculation::poker::determine_poker_hand;
 pub(crate) use crate::core::boss_blind::BlindPlayError;
 use crate::core::enums::{BossBlinds, Enhancement, PokerHand, Stakes, Suit};
@@ -16,86 +17,7 @@ pub(crate) struct ScoringCard {
     pub(crate) id: u16,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct ScoringData {
-    pub(crate) scoring_played_cards: Vec<ScoringCard>,
-    pub(crate) non_scoring_played_cards: Vec<ScoringCard>,
-    pub(crate) scoring_held_cards: Vec<ScoringCard>,
-    pub(crate) non_scoring_held_cards: Vec<ScoringCard>,
-}
 
-impl ScoringData {
-    pub(crate) fn from_played_hand(
-        hand: &[HandCard],
-        selected_indices: &[usize],
-        modifiers: JokerModifiers,
-        deck: &crate::core::deck::Deck,
-    ) -> Option<(PokerHand, ScoringData)> {
-        if selected_indices
-            .iter()
-            .enumerate()
-            .any(|(position, index)| selected_indices[..position].contains(index))
-        {
-            return None;
-        }
-        let selected_cards = selected_indices
-            .iter()
-            .map(|&index| hand.get(index))
-            .collect::<Option<Vec<_>>>()?;
-        let ids = selected_cards
-            .iter()
-            .map(|card| card.id())
-            .collect::<Vec<_>>();
-        let detection_ids = selected_cards
-            .iter()
-            .map(|card| {
-                if deck.card(card.slot).expect("live hand slot").is_debuffed()
-                    && card.enhancement() == (Enhancement::Wild as u16)
-                {
-                    card.id() & !(0x0f << 5)
-                } else {
-                    card.id()
-                }
-            })
-            .collect::<Vec<_>>();
-        let result = determine_poker_hand(&detection_ids, modifiers)?;
-        let scoring_indices = result.scoring_card_indices;
-
-        let mut data = ScoringData::default();
-        for (selected_index, (&hand_index, &id)) in
-            selected_indices.iter().zip(ids.iter()).enumerate()
-        {
-            let card = ScoringCard {
-                index: hand_index,
-                id,
-            };
-            if modifiers.splash || scoring_indices.contains(&selected_index) {
-                data.scoring_played_cards.push(card);
-            } else {
-                data.non_scoring_played_cards.push(card);
-            }
-        }
-
-        Some((result.hand, data))
-    }
-
-    pub(crate) fn from_card_ids(played_ids: &[u16], held_ids: &[u16]) -> ScoringData {
-        ScoringData {
-            non_scoring_played_cards: scoring_cards(played_ids),
-            non_scoring_held_cards: scoring_cards(held_ids),
-            ..ScoringData::default()
-        }
-    }
-}
-
-pub(crate) fn score_played_hand(
-    hand: &[HandCard],
-    selected_indices: &[usize],
-    modifiers: JokerModifiers,
-    deck: &crate::core::deck::Deck,
-) -> Option<(PokerHand, ScoringData)> {
-    ScoringData::from_played_hand(hand, selected_indices, modifiers, deck)
-}
 
 pub(crate) fn execute_hand(
     state: &mut GameState,

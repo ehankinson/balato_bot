@@ -356,7 +356,7 @@ fn apply_spectral(
         Familiar => {
             destroy_random_hand_card(state, hand)?;
             for _ in 0..3 {
-                hand.push(state.deck.register_card(random_card(
+                hand.push(state.deck.add_card(random_card(
                     &[Rank::Jack, Rank::Queen, Rank::King],
                     &mut state.rng,
                 )));
@@ -369,7 +369,7 @@ fn apply_spectral(
                 hand.push(
                     state
                         .deck
-                        .register_card(random_card(&[Rank::Ace], &mut state.rng)),
+                        .add_card(random_card(&[Rank::Ace], &mut state.rng)),
                 );
                 state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
             }
@@ -377,7 +377,7 @@ fn apply_spectral(
         Incantation => {
             destroy_random_hand_card(state, hand)?;
             for _ in 0..4 {
-                hand.push(state.deck.register_card(random_card(
+                hand.push(state.deck.add_card(random_card(
                     &[
                         Rank::Two,
                         Rank::Three,
@@ -486,7 +486,7 @@ fn apply_spectral(
             let indices = validate_hand_target(hand, target, 1, 1)?;
             let card = state.deck.card(hand[indices[0]].slot).unwrap().clone();
             for card in [card.clone(), card] {
-                hand.push(state.deck.register_card(card));
+                hand.push(state.deck.add_card(card));
                 state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
             }
         }

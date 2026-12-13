@@ -752,7 +752,7 @@ fn empty_and_expanded_collections_have_exact_lengths_without_narrowing() {
     let mut game = playing(518);
     let card = hand::resolve(&game.hand, &game.state.deck)[0].clone();
     for _ in 0..300 {
-        game.hand.push(game.state.deck.register_card(card.clone()));
+        game.hand.push(game.state.deck.add_card(card.clone()));
     }
     for _ in 0..300 {
         let mut joker = Joker::create_joker(JokerKind::Juggler);

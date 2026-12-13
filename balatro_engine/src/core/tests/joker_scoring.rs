@@ -40,7 +40,7 @@ fn hand_effect(
         .iter()
         .chain(held_cards)
         .cloned()
-        .map(|card| state.deck.register_card(card))
+        .map(|card| state.deck.add_card(card))
         .collect::<Vec<_>>();
     let effect = jokers.trigger(
         TriggerEvent::AfterHand {
@@ -74,7 +74,7 @@ fn hand_effect_with_state(
         .iter()
         .chain(held_cards)
         .cloned()
-        .map(|card| state.deck.register_card(card))
+        .map(|card| state.deck.add_card(card))
         .collect::<Vec<_>>();
     let effect = jokers.trigger(
         TriggerEvent::AfterHand {

@@ -125,7 +125,7 @@ fn todo_pays_four_before_bootstraps_scores_in_both_joker_orders() {
             state.jokers.add(todo);
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(Rank::Two, Enhancement::None)));
+        hand.push(state.deck.add_card(card(Rank::Two, Enhancement::None)));
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         outcomes.push((state.money, result.mult));
     }
@@ -1093,7 +1093,7 @@ fn independent_todo_pays_four_before_bootstraps_in_both_orders() {
             state.jokers.add(todo);
         }
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(card(Rank::Two, Enhancement::None)));
+        hand.push(state.deck.add_card(card(Rank::Two, Enhancement::None)));
         let result = state.play_hand(&mut hand, vec![0]).unwrap();
         outcomes.push((state.money, result.mult));
     }

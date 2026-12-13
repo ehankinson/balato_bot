@@ -10,7 +10,7 @@ fn card(enhancement: Enhancement, edition: Edition, seal: Seal) -> Card {
 fn hand_of(state: &mut GameState, cards: impl IntoIterator<Item = Card>) -> Vec<HandCard> {
     let mut hand = Vec::new();
     for card in cards {
-        hand.push(state.deck.register_card(card));
+        hand.push(state.deck.add_card(card));
     }
     hand
 }
@@ -885,7 +885,7 @@ fn blue_seal_generation_after_scoring_does_not_retroactively_activate_observator
     hand.push(
         state
             .deck
-            .register_card(card(Enhancement::None, Edition::None, Seal::None)),
+            .add_card(card(Enhancement::None, Edition::None, Seal::None)),
     );
     assert_eq!(state.play_hand(&mut hand, vec![1]).unwrap().mult, 1.5);
 }

@@ -424,7 +424,7 @@ fn plasma_balances_final_score_and_keeps_double_targets_after_boss_disable() {
     state.begin_blind_as(BlindKind::Small);
     assert_eq!(state.blind.score_requirement, 600);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::King,
         Suit::Clubs,
         Enhancement::Mult,
@@ -547,7 +547,7 @@ fn perishable_scores_five_rounds_then_stays_debuffed_across_blind_cleanup_and_co
         state.begin_blind_as(BlindKind::Small);
         state.blind.score_requirement = 1;
         let mut hand = Vec::new();
-        hand.push(state.deck.register_card(Card::new(
+        hand.push(state.deck.add_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -680,7 +680,7 @@ fn expired_passive_and_generation_abilities_stay_inactive_after_cleanup() {
     state.money = 0;
     assert_eq!(state.jokers.modifiers().probability_multiplier, 1.0);
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -764,14 +764,14 @@ fn held_gold_and_blue_effects_follow_perishable_mime_expiry_at_round_end() {
     state.begin_blind_as(BlindKind::Small);
     state.blind.score_requirement = 1;
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
         Edition::None,
         Seal::None,
     )));
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::King,
         Suit::Clubs,
         Enhancement::Gold,
@@ -792,7 +792,7 @@ fn tarot_can_be_used_during_play_and_empty_hand_destruction_resolves_loss() {
         game.state.deck.remove_card_from_deck(entry);
     }
     let mut only_card = Vec::new();
-    only_card.push(game.state.deck.register_card(Card::new(
+    only_card.push(game.state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,

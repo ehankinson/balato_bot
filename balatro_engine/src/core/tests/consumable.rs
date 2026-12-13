@@ -14,7 +14,7 @@ use crate::core::joker_types::{JokerEdition, JokerKind, JokerRarity};
 
 fn hand_with_card(state: &mut GameState, rank: Rank) -> Vec<HandCard> {
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         rank,
         Suit::Spades,
         Enhancement::None,
@@ -150,14 +150,14 @@ fn death_copies_all_card_properties_into_the_left_target() {
         .add_consumable(Consumable::Tarot(Tarot::Death))
         .unwrap();
     let mut hand = Vec::new();
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Two,
         Suit::Hearts,
         Enhancement::Lucky,
         Edition::Foil,
         Seal::Blue,
     )));
-    hand.push(state.deck.register_card(Card::new(
+    hand.push(state.deck.add_card(Card::new(
         Rank::Ace,
         Suit::Clubs,
         Enhancement::Steel,
@@ -347,7 +347,7 @@ fn every_tarot_branch_accepts_a_valid_use() {
     for (offset, card) in cards.into_iter().enumerate() {
         let mut state = GameState::new(100 + offset as u64);
         let mut hand = hand_with_card(&mut state, Rank::Seven);
-        hand.push(state.deck.register_card(Card::new(
+        hand.push(state.deck.add_card(Card::new(
             Rank::Eight,
             Suit::Hearts,
             Enhancement::None,
@@ -421,7 +421,7 @@ fn every_spectral_branch_accepts_a_valid_use() {
             Rank::Queen,
             Rank::King,
         ] {
-            hand.push(state.deck.register_card(Card::new(
+            hand.push(state.deck.add_card(Card::new(
                 rank,
                 Suit::Hearts,
                 Enhancement::None,

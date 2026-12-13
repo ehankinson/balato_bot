@@ -255,7 +255,7 @@ fn li01_card_sharp_remembers_nonconsecutive_hands_and_resets_next_blind() {
     let mut s = state(&[JokerKind::CardSharp]);
     for (pair, expected) in [(true, 2.0), (false, 1.0), (true, 6.0)] {
         let mut h = Vec::new();
-        h.push(s.deck.register_card(Card::new(
+        h.push(s.deck.add_card(Card::new(
             Rank::Two,
             Suit::Clubs,
             Enhancement::None,
@@ -263,7 +263,7 @@ fn li01_card_sharp_remembers_nonconsecutive_hands_and_resets_next_blind() {
             Seal::None,
         )));
         if pair {
-            h.push(s.deck.register_card(Card::new(
+            h.push(s.deck.add_card(Card::new(
                 Rank::Two,
                 Suit::Hearts,
                 Enhancement::None,
@@ -278,7 +278,7 @@ fn li01_card_sharp_remembers_nonconsecutive_hands_and_resets_next_blind() {
     s.blind.score_requirement = u64::MAX;
     let mut h = Vec::new();
     for suit in [Suit::Clubs, Suit::Hearts] {
-        h.push(s.deck.register_card(Card::new(
+        h.push(s.deck.add_card(Card::new(
             Rank::Two,
             suit,
             Enhancement::None,
@@ -356,7 +356,7 @@ fn ge05_planet_usage_grows_constellation_per_use_and_satellite_per_unique_planet
         s.use_consumable(0, &mut h, ConsumableTarget::default())
             .unwrap();
     }
-    h.push(s.deck.register_card(Card::new(
+    h.push(s.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
@@ -401,7 +401,7 @@ fn ge05_black_hole_generation_purchase_and_sale_do_not_count_as_planet_use() {
         .unwrap();
     assert_eq!(s.counters.planet_cards_used, 0);
     assert_eq!(s.counters.used_planets, 0);
-    h.push(s.deck.register_card(Card::new(
+    h.push(s.deck.add_card(Card::new(
         Rank::Two,
         Suit::Clubs,
         Enhancement::None,
