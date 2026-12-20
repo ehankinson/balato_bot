@@ -6,6 +6,7 @@ are training labels only; there is no second encoder or frozen selector.
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations
 
 import numpy as np
@@ -43,14 +44,19 @@ def legal_hand_targets(game):
 
 def hand_targets_from_constraints(constraints):
     """PlayCards legality is defined by Rust's allowed counts and required slots."""
-    indices = np.flatnonzero(constraints["target_mask"]).tolist()
-    required = set(np.flatnonzero(constraints["required_targets"]).tolist())
+    return _hand_targets(
+        tuple(np.flatnonzero(constraints["target_mask"]).tolist()),
+        frozenset(np.flatnonzero(constraints["required_targets"]).tolist()),
+        tuple(constraints["count_mask"][:6]),
+    )
+
+
+@lru_cache(maxsize=256)
+def _hand_targets(indices, required, allowed):
+    """Only cache immutable legal slot combinations, never cards or scores."""
     targets = []
     for size in range(1, min(5, len(indices)) + 1):
-        if (
-            size >= len(constraints["count_mask"])
-            or not constraints["count_mask"][size]
-        ):
+        if size >= len(allowed) or not allowed[size]:
             continue
         for selection in combinations(indices, size):
             if required.issubset(selection):
@@ -58,6 +64,20 @@ def hand_targets_from_constraints(constraints):
     if not targets:
         raise ValueError("no legal hand selections are available")
     return tuple(targets)
+
+
+@lru_cache(maxsize=128)
+def _candidate_layout(length, selections):
+    """Reuse validated, padded indices across games with identical legal subsets."""
+    indices = np.zeros((len(selections), 5), dtype=np.int64)
+    present = np.zeros(indices.shape, dtype=np.float32)
+    for row, targets in enumerate(selections):
+        if (not 1 <= len(targets) <= 5 or tuple(sorted(set(targets))) != targets
+                or targets[0] < 0 or targets[-1] >= length):
+            raise ValueError("candidates must be unique ascending legal card indices")
+        indices[row, :len(targets)] = targets
+        present[row, :len(targets)] = 1
+    return indices, present
 
 
 class HandHead(nn.Module):
@@ -80,48 +100,33 @@ class HandHead(nn.Module):
             raise ValueError(
                 "encoded games and candidate lists must be nonempty and aligned"
             )
-        indices, present, owners, lengths = [], [], [], []
-        card_totals, count_totals = [], []
+        layouts = []
         for slot, selections in zip(slots, candidates):
-            length = encoded.lengths[slot]["hand"]
             if not selections:
                 raise ValueError("a question needs legal candidate selections")
-            for targets in selections:
-                if (
-                    not 1 <= len(targets) <= 5
-                    or tuple(sorted(set(targets))) != tuple(targets)
-                    or any(
-                        type(i) is not int or not 0 <= i < length for i in targets
-                    )
-                ):
-                    raise ValueError(
-                        "candidates must be unique ascending legal card indices"
-                    )
-                padding = 5 - len(targets)
-                indices.append(tuple(targets) + (0,) * padding)
-                present.append((1,) * len(targets) + (0,) * padding)
-            owners.extend([slot] * len(selections))
-            lengths.append(len(selections))
-            card_totals.append(encoded.objects(slot, "hand").sum(0))
-            count_totals.append(encoded.hand_counts[slot, :length].sum(0))
-
-        # Build indices on the host once; avoid a tensor allocation and device
-        # assignment for every candidate. Score all questions in one head call.
+            # bool and float keys can compare equal to cached integer indices.
+            if any(type(i) is not int for targets in selections for i in targets):
+                raise ValueError("candidates must be unique ascending legal card indices")
+            layouts.append(_candidate_layout(
+                encoded.lengths[slot]["hand"], tuple(map(tuple, selections))
+            ))
+        lengths = [len(question) for question in candidates]
         cards = encoded.rows["hand"]
-        indices = torch.tensor(indices, dtype=torch.long, device=cards.device)
-        present = cards.new_tensor(present)
-        owners = torch.tensor(owners, dtype=torch.long, device=cards.device)
-        lengths_tensor = torch.tensor(lengths, device=cards.device)
+        indices, present = (np.concatenate(parts) for parts in zip(*layouts))
+        indices = torch.as_tensor(indices, device=cards.device)
+        present = torch.as_tensor(present, device=cards.device, dtype=cards.dtype)
+        owners = torch.as_tensor(np.repeat(slots, lengths), device=cards.device)
+        # Padding rows hold hidden states too. Exclude them from both totals.
+        sizes = torch.tensor([r["hand"] for r in encoded.lengths], device=cards.device)
+        valid = torch.arange(cards.shape[1], device=cards.device)[None] < sizes[:, None]
+        card_totals = (cards * valid[..., None]).sum(1)
+        count_totals = (encoded.hand_counts * valid[..., None]).sum(1)
         selected = cards[owners[:, None], indices] * present[:, :, None]
-        held = torch.repeat_interleave(
-            torch.stack(card_totals), lengths_tensor, dim=0, output_size=len(owners)
-        ) - selected.sum(1)
+        held = card_totals[owners] - selected.sum(1)
         selected_counts = (
             encoded.hand_counts[owners[:, None], indices] * present[:, :, None]
         ).sum(1)
-        held_counts = torch.repeat_interleave(
-            torch.stack(count_totals), lengths_tensor, dim=0, output_size=len(owners)
-        ) - selected_counts
+        held_counts = count_totals[owners] - selected_counts
         features = torch.cat(
             (
                 encoded.state[owners],

@@ -247,6 +247,8 @@ class GameBatch:
         kinds: NDArray[np.int32],
         sources: NDArray[np.int32],
         prefixes: NDArray[np.int32],
+        *,
+        slots: NDArray[np.int32] | None = None,
     ) -> BatchArrays: ...
     def step(
         self, commands: NDArray[np.int32], observe: bool = True, profile: bool = False

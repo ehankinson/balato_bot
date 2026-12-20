@@ -487,9 +487,9 @@ class UncertainRejection:
     def __init__(self, games):
         self.games = games
 
-    def constraints(self, kinds, sources, prefixes):
-        result = self.games.constraints(kinds, sources, prefixes)
-        result["source_known"][0] = False
+    def constraints(self, kinds, sources, prefixes, *, slots):
+        result = self.games.constraints(kinds, sources, prefixes, slots=slots)
+        result["source_known"][slots == 0] = False
         return result
 
     def step(self, commands, profile=False):

@@ -90,3 +90,13 @@ def test_candidate_batching_rejects_invalid_questions(policy, targets):
     observation = GameEnv(small_blind_only=True).reset(7)
     with pytest.raises(ValueError):
         policy.rank_hands([observation], [targets])
+
+
+def test_cached_layout_checks_type_and_hand_size(policy):
+    large = GameEnv(deck=engine.Deck.Painted, small_blind_only=True).reset(9)
+    small = GameEnv(small_blind_only=True).reset(7)
+    policy.rank_hands([large], [((1,), (8,))])
+    with pytest.raises(ValueError):
+        policy.rank_hands([large], [((True,), (8,))])
+    with pytest.raises(ValueError):
+        policy.rank_hands([small], [((1,), (8,))])

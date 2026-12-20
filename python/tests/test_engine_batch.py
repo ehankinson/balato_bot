@@ -324,3 +324,27 @@ def test_terminal_shop_pack_and_selection_coexist_without_automatic_resets():
     games.reset(np.array([0], dtype=np.int32), np.array([5], dtype=np.uint64))
     assert games.observe()["run.cat"][0, 0] == 0
     assert old["run.cat"][0, 0] == 5
+
+
+def test_compact_constraints_preserve_game_identity_and_prefix_order():
+    games = batch((0, 1, 2), [engine.Deck.Red, engine.Deck.Red, engine.Deck.Painted])
+    games.step(pack_commands([Command(0, source=0), None, Command(0, source=0)]))
+    kinds = np.array([2, -1, 16], dtype=np.int32)
+    sources = np.full(3, -1, dtype=np.int32)
+    prefixes = np.array([[1, 2], [0, -1], [1, 9]], dtype=np.int32)
+    full = games.constraints(kinds, sources, prefixes)
+    slots = np.array([2, 0], dtype=np.int32)
+    compact = games.constraints(kinds[slots], sources[slots], prefixes[slots], slots=slots)
+    same(compact, {key: rows[slots] for key, rows in full.items()})
+
+
+@pytest.mark.parametrize("slots", [[-1], [2], [0, 1], []])
+def test_compact_constraints_reject_invalid_slots_without_mutation(slots):
+    games = batch()
+    before = games.observe()
+    with pytest.raises(ValueError, match="invalid constraint slots|lengths differ"):
+        games.constraints(
+            np.array([0], dtype=np.int32), np.array([-1], dtype=np.int32),
+            np.zeros((1, 1), dtype=np.int32), slots=np.array(slots, dtype=np.int32),
+        )
+    same(before, games.observe())

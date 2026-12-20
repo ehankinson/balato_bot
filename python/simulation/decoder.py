@@ -1,6 +1,7 @@
 """Conditional PyTorch distributions, with Rust masks saved for exact replay."""
 
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 
 import numpy as np
 import torch
@@ -412,31 +413,24 @@ class BatchDecoded:
 
 def decode_agent_batch(agent, games, observations, active, stochastic=True):
     """Decode each active slot with its owner; inactive slots never enter a policy."""
-    from simulation.agent import ROLES, decision_owner
-
     count = len(observations)
     device = next(agent.parameters()).device
     logs = torch.zeros(count, device=device)
     entropy = torch.zeros(count, device=device)
     values = torch.zeros(count, device=device)
     traces = [None] * count
-    for role in ROLES:
-        mask = np.array([
-            bool(active[i]) and decision_owner(obs) == role
-            for i, obs in enumerate(observations)
-        ], dtype=np.bool_)
-        slots = np.flatnonzero(mask)
-        if not len(slots):
-            continue
-        policy = agent.policies[role]
-        output = policy([observations[i] for i in slots]).expand(slots, count)
-        decoded = decode_action_batch(policy, output, games, observations, mask, stochastic)
-        index = torch.tensor(slots, device=device)
-        logs = logs.index_copy(0, index, decoded.log_probs[index])
-        entropy = entropy.index_copy(0, index, decoded.entropies[index])
-        values = values.index_copy(0, index, output.value[index])
-        for i in slots:
-            traces[i] = decoded.traces[i]
+    for policy, selected, batch in agent.decision_batches(observations, np.flatnonzero(active)):
+        output = policy(batch)
+        decoded = decode_action_batch(
+            policy, output, games, batch, np.ones(len(batch), dtype=bool),
+            stochastic, game_slots=np.asarray(selected, dtype=np.int32),
+        )
+        index = torch.tensor(selected, device=device)
+        logs = logs.index_copy(0, index, decoded.log_probs)
+        entropy = entropy.index_copy(0, index, decoded.entropies)
+        values = values.index_copy(0, index, output.value)
+        for slot, trace in zip(selected, decoded.traces, strict=True):
+            traces[slot] = trace
     commands = pack_commands([trace.command if trace else None for trace in traces])
     return BatchDecoded(commands, tuple(traces), logs, entropy), values
 
@@ -482,8 +476,13 @@ def _collection_rows(output, collections, device):
     return result, lengths
 
 
-def decode_action_batch(model, output, games, observations, active, stochastic=True):
+def decode_action_batch(
+    model, output, games, observations, active, stochastic=True, *, game_slots=None
+):
     """One vector transfer per conditional stage; never one GPU .item() per game."""
+    query_constraints = (
+        games.constraints if game_slots is None else partial(games.constraints, slots=game_slots)
+    )
     active = np.asarray(active, dtype=np.bool_)
     n = len(active)
     device = output.state.device
@@ -526,7 +525,7 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
         )
     sources = np.full(n, -1, dtype=np.int32)
     prefixes = np.zeros((n, 1), dtype=np.int32)
-    constraints = games.constraints(kinds, sources, prefixes)
+    constraints = query_constraints(kinds, sources, prefixes)
     collections = [SOURCE_COLLECTIONS.get(int(kind), "") for kind in kinds]
     has_source = np.array([bool(name) for name in collections]) & active
     source_known = np.ones(n, dtype=np.bool_)
@@ -567,7 +566,7 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
             model.history(selected_rows, query),
             query,
         )
-        constraints = games.constraints(kinds, sources, prefixes)
+        constraints = query_constraints(kinds, sources, prefixes)
     permutation = constraints["permutation_collection"][:, 0]
     guided = (
         active & (kinds == 2)
@@ -589,14 +588,17 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
             for index in slots
         ]
         predictions = model.hand_head(output, candidates, slots=slots)
-        width = max(len(c) for c in candidates)
-        logits = output.state.new_zeros((n, width))
-        mask = np.zeros((n, width), dtype=bool)
+        # Validate the whole hand batch with one device synchronization.
+        flat = torch.cat([p.logits for p in predictions])
+        scores = torch.cat([p.log_scores for p in predictions])
+        if not (torch.isfinite(flat).all() & torch.isfinite(scores).all()):
+            raise FloatingPointError("non-finite hand predictions")
+        lengths = np.zeros(n, dtype=np.int64)
+        lengths[guided] = [len(c) for c in candidates]
+        mask = np.arange(lengths.max())[None, :] < lengths[:, None]
+        logits = output.state.new_zeros(mask.shape)
+        logits.masked_scatter_(torch.tensor(mask, device=device), flat)
         mask[~guided, 0] = True
-        for slot, prediction, selections in zip(slots, predictions, candidates):
-            prediction.check_finite()
-            logits[slot, : len(selections)] = prediction.logits
-            mask[slot, : len(selections)] = True
         _, selected = sample(logits, mask, guided)
         for slot, selections in zip(slots, candidates):
             index = int(selected[slot])
@@ -642,7 +644,7 @@ def decode_action_batch(model, output, games, observations, active, stochastic=T
             for index in np.flatnonzero(pending):
                 prefixes[index, 0] = len(sequences[index])
                 prefixes[index, 1 : 1 + len(sequences[index])] = sequences[index]
-            conditional = games.constraints(query_kinds, query_sources, prefixes)
+            conditional = query_constraints(query_kinds, query_sources, prefixes)
             mask = np.zeros((n, width + 1), dtype=np.bool_)
             mask[:, : conditional["target_mask"].shape[1]] = conditional["target_mask"]
             mask[:, -1] = conditional["can_submit"][:, 0]

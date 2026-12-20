@@ -216,16 +216,28 @@ impl PyGameBatch {
         Ok(())
     }
 
+    #[pyo3(signature=(kinds, sources, prefixes, *, slots=None))]
     fn constraints<'py>(
         &self,
         py: Python<'py>,
         kinds: &Bound<'_, PyAny>,
         sources: &Bound<'_, PyAny>,
         prefixes: &Bound<'_, PyAny>,
+        slots: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let kinds = vector::<i32>(kinds)?;
         let sources = vector::<i32>(sources)?;
-        let n = self.batch.games.len();
+        // A specialist only needs constraints for its active games, in input order.
+        let slots = slots.map(vector::<i32>).transpose()?;
+        let n = slots.as_ref().map_or(self.batch.games.len(), Vec::len);
+        if n == 0
+            || slots.as_ref().is_some_and(|ids| {
+                ids.iter()
+                    .any(|&slot| slot < 0 || slot as usize >= self.batch.games.len())
+            })
+        {
+            return Err(error("invalid constraint slots"));
+        }
         if kinds.len() != n || sources.len() != n {
             return Err(error("constraint lengths differ from batch"));
         }
@@ -245,13 +257,14 @@ impl PyGameBatch {
                 }
                 empty_constraints()
             } else {
-                self.batch.games[index]
+                let slot = slots.as_ref().map_or(index, |ids| ids[index] as usize);
+                self.batch.games[slot]
                     .selection_constraints(
                         kind(kinds[index])?,
                         optional_index(sources[index])?,
                         &indices(&row[1..1 + row[0] as usize])?,
                     )
-                    .map_err(|e| error(&format!("slot {index}: {e:?}")))?
+                    .map_err(|e| error(&format!("slot {slot}: {e:?}")))?
             };
             bundles.push(python_arrays::constraint_blocks(constraint));
         }

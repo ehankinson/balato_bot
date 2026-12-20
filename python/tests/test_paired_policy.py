@@ -291,3 +291,32 @@ def test_team_reward_has_no_action_or_inventory_shaping(rewards):
     obs = game.observe()
     assert transition_reward(obs, obs, True, rewards, command_kind=3,
                              winning_hand_available=True, strong_hand_available=True) == 0
+
+
+def test_chunked_specialists_keep_live_slots_and_exact_replay():
+    torch.manual_seed(97)
+    pair = agent(hand=True).eval()
+    env = BatchEnv([0, 1, 2, 3, 4, 5, 6])
+    env.step(pack_commands([Command(0, source=0) if i % 2 else None for i in range(7)]))
+    active = np.array([True, True, False, True, True, True, True])
+    with torch.no_grad():
+        reference, values = decode_agent_batch(pair, env.games, env.snapshots, active, False)
+        for role, policy in pair.policies.items():
+            inputs = [o for i, o in enumerate(env.snapshots) if active[i] and decision_owner(o) == role]
+            tokens = sum(v.shape[1] for v in policy.prepare(inputs).positions.values())
+            policy.limits = replace(policy.limits, max_batch_attention_cells=tokens**2)
+            assert len(policy.chunk_bounds(inputs)) == len(inputs)
+        live = np.flatnonzero(active)
+        torch.testing.assert_close(pair.values([env.snapshots[i] for i in live]), values[live])
+        actual, chunk_values = decode_agent_batch(pair, env.games, env.snapshots, active, False)
+        np.testing.assert_array_equal(reference.commands, actual.commands)
+        torch.testing.assert_close(chunk_values, values)
+        torch.testing.assert_close(actual.log_probs, reference.log_probs)
+        assert actual.traces[2] is None
+        for i in np.flatnonzero(active):
+            obs = env.snapshots[i]
+            policy = pair.policy_for(obs)
+            logs, entropy = evaluate_actions(policy, policy([obs]), [actual.traces[i]])
+            torch.testing.assert_close(logs[0], actual.log_probs[i])
+            torch.testing.assert_close(entropy[0], actual.entropies[i])
+    assert all(r is None or r.accepted for r in env.step(actual.commands).results)
