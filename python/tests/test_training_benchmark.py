@@ -30,6 +30,7 @@ def test_benchmark_reports_frozen_workload_and_expected_update_counts():
         "heads": 2,
         "depth": 1,
         "use_hand_head": False,
+        "deck_tokens": 0,
     }
     assert report["torch_threads"] == 1
     assert report["device"] == "cpu"
@@ -149,14 +150,15 @@ def test_decision_benchmark_reports_live_games_and_preserves_weights():
         benchmark_decisions(model, "cpu", [0])
 
 
-def test_deck_profile_counts_only_executed_queries_for_single_layer():
+@pytest.mark.parametrize("tokens", [0, 12])
+def test_deck_profile_counts_only_executed_queries_for_single_layer(tokens):
     options = {
         "episodes": 1,
         "horizon": 1,
         "seed": 7,
         "repeats": 1,
         "threads": 1,
-        "model_config": ModelConfig(8, 2, 1),
+        "model_config": ModelConfig(8, 2, 1, deck_tokens=tokens),
     }
     baseline = run_benchmark(**options)
     report = run_benchmark(**options, deck_profile=True)
@@ -166,9 +168,9 @@ def test_deck_profile_counts_only_executed_queries_for_single_layer():
     assert set(report["deck_profile"]) == {"shop"}
     row = report["deck_profile"]["shop"]
     assert row["decisions"] == 1
-    assert row["padded_deck_rows"] == 52
+    assert row["padded_deck_rows"] == (tokens or 52)
     # With only the readout layer the catalogue supplies keys, never queries.
-    assert row["attention_cells_per_head"] * (row["padded_rows"] - 52) == (
+    assert row["attention_cells_per_head"] * (row["padded_rows"] - (tokens or 52)) == (
         row["cells_per_head_without_deck"] * row["padded_rows"]
     )
 

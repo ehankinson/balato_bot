@@ -26,8 +26,11 @@ class ModelConfig:
     heads: int = 4
     depth: int = 2
     use_hand_head: bool = False
+    deck_tokens: int = 0
 
     def __post_init__(self):
+        if type(self.deck_tokens) is not int or self.deck_tokens < 0:
+            raise ValueError("deck_tokens must be a nonnegative integer")
         if type(self.use_hand_head) is not bool:
             raise ValueError("use_hand_head must be a boolean")
         if (
@@ -39,6 +42,27 @@ class ModelConfig:
             raise ValueError(
                 "width/depth/heads must be positive and width divisible by heads"
             )
+
+
+class DeckEncoder(nn.Module):
+    """Pool visible catalogue embeddings with independent learned queries."""
+
+    def __init__(self, width, tokens):
+        super().__init__()
+        self.queries = nn.Linear(width, tokens, bias=False)
+        self.offsets = nn.Parameter(torch.zeros(tokens, width))
+
+    def forward(self, cards, present):
+        slots = min(self.queries.out_features, cards.shape[1])
+        scores = self.queries(cards)[..., :slots].transpose(1, 2)
+        scores = scores.masked_fill(~present[:, None], torch.finfo(scores.dtype).min)
+        weights = scores.softmax(-1).masked_fill(~present[:, None], 0)
+        summaries = weights @ cards + self.offsets[:slots]
+        # Give each summary the prior mass of the rows it represents.
+        count = present.sum(1, keepdim=True)
+        active = count > torch.arange(slots, device=cards.device)
+        mass = count / count.clamp(1, slots)
+        return summaries, active * mass
 
 
 class ObjectEncoder(nn.Module):
@@ -283,6 +307,9 @@ class GamePolicy(nn.Module):
         from simulation.hand_ranking import HandHead
 
         self.hand_head = HandHead(width) if config.use_hand_head else None
+        self.deck_encoder = (
+            DeckEncoder(width, config.deck_tokens) if config.deck_tokens else None
+        )
 
     def with_hand_head(self):
         """Add a trainable hand head to this policy, preserving its shared weights."""
@@ -501,15 +528,17 @@ class GamePolicy(nn.Module):
                 selected[name] = slice(start, len(rows))
 
         indices = torch.tensor(rows, device=hidden.device)
-        # SDPA accepts a broadcast mask where True means the key is visible.
+        # SDPA accepts visible keys or additive log weights.
         mask = present[:, None, None, :]
         for index, layer in enumerate(self.attention):
             final = index == len(self.attention) - 1
-            hidden = self._replay_layer(layer, hidden, mask, indices if final else None)
+            hidden = self._attention_layer(
+                layer, hidden, mask, indices if final else None
+            )
         return hidden, selected
 
     @staticmethod
-    def _replay_layer(layer, hidden, mask, indices):
+    def _attention_layer(layer, hidden, mask, indices):
         """Pre-norm transformer with batch-first projections and zero dropout."""
         attn = layer.self_attn
         context = layer.norm1(hidden)
@@ -560,20 +589,46 @@ class GamePolicy(nn.Module):
         for role, (name, spec) in enumerate((CONTEXT | TABLES).items()):
             indices = batch.positions[name]
             size = indices.shape[1]
-            spans[name] = slice(offset, offset + size)
             if size == 0:
+                spans[name] = slice(offset, offset)
                 continue
-            hidden = encoded[name][indices] + self.roles.weight[role]
+            hidden = encoded[name][indices]
+            visible = batch.present[name]
+            if name == "deck_catalogue" and self.deck_encoder is not None:
+                hidden, visible = self.deck_encoder(hidden, visible)
+                size = hidden.shape[1]
+            spans[name] = slice(offset, offset + size)
+            hidden = hidden + self.roles.weight[role]
             if spec.positioned:
                 hidden = (
                     hidden
                     + self.positions(torch.arange(size, device=hidden.device))[None]
                 )
             chunks.append(hidden)
-            masks.append(batch.present[name])
+            masks.append(visible)
             offset += size
         hidden, present = torch.cat(chunks, 1), torch.cat(masks, 1)
-        if output_tables is None:
+        lengths = batch.lengths
+        if self.deck_encoder is not None:
+            # log(0) masks padding. Both attention paths add the same bias.
+            present = present.float().log()
+            lengths = [
+                {
+                    **row,
+                    "deck_catalogue": min(
+                        row["deck_catalogue"], self.config.deck_tokens
+                    ),
+                }
+                for row in lengths
+            ]
+        if output_tables is None and self.deck_encoder is not None:
+            # Fused encoder inference can interpret nonzero float padding
+            # biases as exclusions. Use SDPA to retain the summary weights.
+            for layer in self.attention:
+                hidden = self._attention_layer(
+                    layer, hidden, present[:, None, None, :], None
+                )
+        elif output_tables is None:
             padding = ~present
             for layer in self.attention:
                 hidden = layer(hidden, src_key_padding_mask=padding)
@@ -588,7 +643,7 @@ class GamePolicy(nn.Module):
             self.action_head(state),
             self.value_head(state).squeeze(-1),
             {name: hidden[:, span] for name, span in spans.items()},
-            batch.lengths,
+            lengths,
             batch.hand_counts,
         )
 

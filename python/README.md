@@ -12,6 +12,43 @@ They share the visible game state and team objective, with no shared weights.
 The phase router chooses who acts; a pack follows its recorded return phase.
 There is no learned coordinator or separate inference-time hand scorer.
 
+## Learned deck summaries
+
+The default `BALATRO_MODEL_DECK_TOKENS=0` keeps every catalogue row. A
+positive budget adds separate learned pooling to each specialist. Each
+query weights all visible card embeddings, including their multiplicity
+features. The transformer sees at most the requested number of summaries.
+The hand, Jokers, shop and action targets keep their original slots.
+PPO updates the new weights along with the rest of the model.
+
+To compare 8, 12 and 16 summaries using a full-catalogue checkpoint, run
+from `python/` with a new output directory.
+
+```sh
+uv run --no-sync -m simulation.deck_practice tmp/ante2/extension_28500.best.pt tmp/deck_experiment --games 32 --epochs 12 --evaluation-games 128
+```
+
+The CPU experiment collects the teacher's Ante 4 Red Deck, White Stake
+games once. It freezes the copied weights and teaches only the new queries
+and offsets. Its loss matches legal action probabilities, the log probability
+of the recorded action including conditional choices, the run representation
+and critic value. It caches the practice batches in RAM. Evaluation uses
+separate fixed seeds. Each student file starts at PPO iteration zero with
+fresh optimizers. It contains both specialists and needs no teacher at runtime.
+
+To start ordinary PPO from a student, match the teacher's width, heads,
+depth and hand head, set the budget to match its file and choose separate
+output paths. For example, with the Ante 4 profile loaded, use
+
+```sh
+uv run --no-sync --env-file .env env BALATRO_MODEL_DECK_TOKENS=12 BALATRO_RESUME_CHECKPOINT=tmp/deck_experiment/deck_12.pt BALATRO_RESUME_OPTIMIZER=false BALATRO_CHECKPOINT_PATH=tmp/deck_ppo/latest.pt BALATRO_TENSORBOARD_LOG_DIR=runs/deck_ppo python -m simulation.trainer
+```
+
+For a fresh wider pair, clear the resume checkpoint, disable optimizer
+resume, use a new output directory and set `BALATRO_MODEL_WIDTH=96`.
+Changing width changes the weight shapes. The experiment above preserves
+the original width. See [deck measurements](PERFORMANCE.md#learned-deck-summaries).
+
 For shared inference on one accelerator, set `BALATRO_CENTRALIZED_INFERENCE=true`.
 The learner owns both specialists, and `BALATRO_ROLLOUT_WORKERS` sets the number
 of Rust threads for each batch. The default remains the CPU process pool. See

@@ -47,6 +47,10 @@ def _deck_profile(model, transitions, config):
             games = len(chunk.traces)
             deck = batch.present["deck_catalogue"].shape[1]
             width = sum(rows.shape[1] for rows in batch.present.values())
+            if policy.config.deck_tokens:
+                original = deck
+                deck = min(deck, policy.config.deck_tokens)
+                width -= original - deck
             queries = 1 + sum(batch.present[name].shape[1] for name in chunk.tables)
             deck_rows += games * deck
             total_rows += games * width
@@ -290,6 +294,7 @@ def main():
     parser.add_argument("--minibatch-size", type=int, default=64)
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
+    parser.add_argument("--deck-tokens", type=int, default=0)
     parser.add_argument("--depth", type=int, default=2)
     parser.add_argument(
         "--checkpoint",
@@ -318,7 +323,9 @@ def main():
             cache_ppo_inputs=args.cache_ppo_inputs,
             prefetch_ppo=args.prefetch_ppo,
             minibatch_size=args.minibatch_size,
-            model_config=ModelConfig(args.width, args.heads, args.depth),
+            model_config=ModelConfig(
+                args.width, args.heads, args.depth, deck_tokens=args.deck_tokens
+            ),
             checkpoint=args.checkpoint,
             profile=args.profile,
             deck_profile=args.deck_profile,

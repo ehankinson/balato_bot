@@ -1,5 +1,50 @@
 # Training performance
 
+## Learned deck summaries
+
+The full-catalogue pair at iteration 27,700 taught three students. Each
+copied the existing weights and learned only its shop and blind pooling
+queries and offsets. Each slot computes a softmax over the visible cards.
+The main transformer adds the log of visible row count divided by active
+slot count to each summary key. This compensates for fewer keys without
+assuming each summary corresponds to a particular rank or suit. Empty
+catalogues contribute no visible keys. Resource checks conservatively
+use the original catalogue length.
+
+The [practice command](README.md#learned-deck-summaries) used four workers
+to sample 32 training games from seed 12345. Each student saw 1,984 shop
+decisions and 3,197 blind decisions over 12 epochs. No games from the fixed
+evaluation range starting at seed 20260728 were used for distillation.
+
+| Model | Ante 4 clears on 128 fixed games | Median PPO time |
+|---|---:|---:|
+| Full catalogue | 58 (45.3%) | 2.345 s |
+| 8 learned slots | 46 (35.9%) | 2.028 s |
+| 12 learned slots | 56 (43.8%) | 2.018 s |
+| 16 learned slots | 51 (39.8%) | 2.076 s |
+
+The 12-slot student and teacher each cleared 195 of 512 additional games
+(38.1%) sampled with fresh evaluation seed 823414. Neither had cutoffs
+or rejections. Equal counts do not establish identical play or long-run
+learning performance.
+
+### Width comparison
+
+| Fresh pair with 12 slots | Total parameters | Median PPO time |
+|---|---:|---:|
+| Width 64, depth 2, four heads | 991,532 | 1.984 s |
+| Width 96, depth 2, four heads | 2,015,660 | 2.563 s |
+
+Both tables time PPO on the same frozen 4,324 decisions collected by
+the full model from 32 separate games (first seed 7103545). The M5 Pro
+ran parallel specialists on six CPU threads. Each trial restored its own
+weights and created fresh Adam optimizers, with two epochs, shuffle seed
+12346, minibatches of 256 and 36 updates. The six variants ran in shuffled
+order for one warmup and three measured trials each. Replaying the same
+traces across different policies is a timing diagnostic only. Those updates
+were discarded. These figures exclude game collection, evaluation, rehearsal
+and checkpoint writes. The width comparison measures cost only.
+
 ## Deck catalogue cost and decision sensitivity
 
 Use `--deck-profile` on a training benchmark to inspect a checkpoint without
