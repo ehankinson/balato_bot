@@ -96,7 +96,7 @@ def update_policy(model, optimizer, episodes, config):
 
 
 @dataclass
-class _ReplayChunk:
+class ReplayChunk:
     batch: PreparedBatch
     traces: list[ActionTrace]
     tables: set[str]
@@ -106,7 +106,7 @@ class _ReplayChunk:
     last: bool
 
 
-def _prepare_chunks(model, transitions, config, epoch_orders):
+def prepare_replay_chunks(model, transitions, config, epoch_orders):
     """CPU-only preparation. Never read trainable weights or consume the RNG."""
     # Cache only within this update. A single epoch has no reuse.
     inputs = (
@@ -136,7 +136,7 @@ def _prepare_chunks(model, transitions, config, epoch_orders):
                     for choice in trace.choices
                     if choice.collection
                 }
-                yield _ReplayChunk(
+                yield ReplayChunk(
                     batch,
                     traces,
                     tables,
@@ -172,7 +172,7 @@ def update_specialist(
     totals = torch.zeros(3, dtype=torch.float64)
     updates = 0
     model.train()
-    chunks = _prepare_chunks(model, transitions, config, epoch_orders)
+    chunks = prepare_replay_chunks(model, transitions, config, epoch_orders)
     # Join the producer before checkpoints or new rollouts, including on failure.
     worker = ThreadPoolExecutor(max_workers=1) if config.prefetch_ppo else nullcontext()
     with worker as pool:

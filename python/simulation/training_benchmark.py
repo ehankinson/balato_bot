@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter
 
+import numpy as np
 import torch
 
 import balatro_engine as engine
@@ -18,11 +19,68 @@ from simulation.agent import ROLES, PairedPolicy, decision_owner, policy_optimiz
 from simulation.decoder import ACTION_NAMES
 from simulation.inference_benchmark import require_device, synchronize
 from simulation.policy import ModelConfig
-from simulation.ppo import update_policy
+from simulation.ppo import prepare_replay_chunks, update_policy
 from simulation.reward import ANTE4_REWARDS
 from simulation.rollout import collect_runs
 from simulation.training_config import TrainingConfig
 from simulation.training_evaluation import load_policy
+
+
+@torch.no_grad()
+def _deck_profile(model, transitions, config):
+    """Compare the first shuffled PPO epoch with and without catalogue keys."""
+    generator = torch.Generator().manual_seed(config.seed + 1)
+    report = {}
+    for role in ROLES:
+        steps = [t for t in transitions if decision_owner(t.observation) == role]
+        if not steps:
+            continue
+        policy = model.policies[role]
+        # Match the trainer's RNG consumption across both specialists.
+        orders = [
+            torch.randperm(len(steps), generator=generator)
+            for _ in range(config.ppo_epochs)
+        ]
+        cells = reduced_cells = deck_rows = total_rows = changed = choices = 0
+        for chunk in prepare_replay_chunks(policy, steps, config, orders[:1]):
+            batch = chunk.batch.to(config.device)
+            games = len(chunk.traces)
+            deck = batch.present["deck_catalogue"].shape[1]
+            width = sum(rows.shape[1] for rows in batch.present.values())
+            queries = 1 + sum(batch.present[name].shape[1] for name in chunk.tables)
+            deck_rows += games * deck
+            total_rows += games * width
+            # All layers query every row except the selective final layer.
+            earlier = policy.config.depth - 1
+            cells += games * width * (earlier * width + queries)
+            reduced_cells += (
+                games * (width - deck) * (earlier * (width - deck) + queries)
+            )
+
+            full = policy.forward_batch(batch, output_tables=chunk.tables)
+            # Only this temporary batch loses deck visibility. Keep tensor
+            # shapes fixed so that the comparison isolates the information.
+            batch.present["deck_catalogue"] = torch.zeros_like(
+                batch.present["deck_catalogue"]
+            )
+            masked = policy.forward_batch(batch, output_tables=chunk.tables)
+            legal = torch.from_numpy(
+                np.stack([t.choices[0].mask for t in chunk.traces])
+            )
+            best = full.action_logits.cpu().masked_fill(~legal, -torch.inf).argmax(1)
+            other = masked.action_logits.cpu().masked_fill(~legal, -torch.inf).argmax(1)
+            changed += int((best != other).sum())
+            choices += int((legal.sum(1) > 1).sum())
+        report[role] = {
+            "decisions": len(steps),
+            "padded_rows": total_rows,
+            "padded_deck_rows": deck_rows,
+            "attention_cells_per_head": cells,
+            "cells_per_head_without_deck": reduced_cells,
+            "multiple_legal_kinds": choices,
+            "top_legal_kind_changed": changed,
+        }
+    return report
 
 
 def run_benchmark(
@@ -41,6 +99,7 @@ def run_benchmark(
     model_config=None,
     checkpoint=None,
     profile=False,
+    deck_profile=False,
     device="cpu",
     ante4=False,
     rollout_device="cpu",
@@ -186,6 +245,9 @@ def run_benchmark(
             "minibatch_size": minibatch_size,
         },
     }
+    if deck_profile:
+        model.load_state_dict(initial_weights)
+        result["deck_profile"] = _deck_profile(model, transitions, train_config)
     if profile:
         model.load_state_dict(initial_weights)
         optimizer = policy_optimizers(model, train_config.learning_rate)
@@ -237,6 +299,11 @@ def main():
     parser.add_argument(
         "--profile", action="store_true", help="run a separate instrumented PPO update"
     )
+    parser.add_argument(
+        "--deck-profile",
+        action="store_true",
+        help="measure catalogue attention and legal action sensitivity after timing",
+    )
     args = parser.parse_args()
     try:
         report = run_benchmark(
@@ -254,6 +321,7 @@ def main():
             model_config=ModelConfig(args.width, args.heads, args.depth),
             checkpoint=args.checkpoint,
             profile=args.profile,
+            deck_profile=args.deck_profile,
             device=args.device,
             ante4=args.ante4,
             rollout_device=args.rollout_device,

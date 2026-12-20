@@ -147,3 +147,53 @@ def test_decision_benchmark_reports_live_games_and_preserves_weights():
         torch.testing.assert_close(t, before[key], rtol=0, atol=0)
     with pytest.raises(ValueError, match="positive"):
         benchmark_decisions(model, "cpu", [0])
+
+
+def test_deck_profile_counts_only_executed_queries_for_single_layer():
+    options = {
+        "episodes": 1,
+        "horizon": 1,
+        "seed": 7,
+        "repeats": 1,
+        "threads": 1,
+        "model_config": ModelConfig(8, 2, 1),
+    }
+    baseline = run_benchmark(**options)
+    report = run_benchmark(**options, deck_profile=True)
+    assert "deck_profile" not in baseline
+    assert report["action_kind_counts"] == baseline["action_kind_counts"]
+    assert report["ppo_update_counts"] == baseline["ppo_update_counts"]
+    assert set(report["deck_profile"]) == {"shop"}
+    row = report["deck_profile"]["shop"]
+    assert row["decisions"] == 1
+    assert row["padded_deck_rows"] == 52
+    # With only the readout layer the catalogue supplies keys, never queries.
+    assert row["attention_cells_per_head"] * (row["padded_rows"] - 52) == (
+        row["cells_per_head_without_deck"] * row["padded_rows"]
+    )
+
+
+def test_deck_profile_is_reproducible_for_both_specialists():
+    options = {
+        "episodes": 4,
+        "horizon": 8,
+        "seed": 41,
+        "repeats": 1,
+        "minibatch_size": 3,
+        "model_config": ModelConfig(8, 2, 2),
+        "deck_profile": True,
+    }
+    report = run_benchmark(**options)
+    rows = report["deck_profile"]
+    assert set(rows) == {"shop", "blind"}
+    assert sum(row["decisions"] for row in rows.values()) == report["transition_count"]
+    for row in rows.values():
+        assert 0 < row["padded_deck_rows"] < row["padded_rows"]
+        assert 0 < row["cells_per_head_without_deck"] < row["attention_cells_per_head"]
+        assert (
+            0
+            <= row["top_legal_kind_changed"]
+            <= row["multiple_legal_kinds"]
+            <= row["decisions"]
+        )
+    assert rows == run_benchmark(**options, parallel_ppo=True)["deck_profile"]

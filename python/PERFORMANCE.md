@@ -1,5 +1,62 @@
 # Training performance
 
+## Deck catalogue cost and decision sensitivity
+
+Use `--deck-profile` on a training benchmark to inspect a checkpoint without
+writing a training run. For example, from `python/` run
+
+```sh
+uv run --no-sync -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cpu --parallel-ppo --threads 6 --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --repeats 4 --deck-profile
+```
+
+After timing, the benchmark restores the initial weights and replays the
+first shuffled epoch without optimizer steps. For each specialist it counts
+padded rows and query-key pairs per head, including the shorter final
+readout. The hypothetical count without deck rows keeps chunk boundaries
+fixed. These counts describe attention dimensions, not time savings.
+
+The second forward pass masks deck keys while keeping the same tensor
+shapes. Compare `top_legal_kind_changed` with `multiple_legal_kinds` to
+measure how often the top legal action kind changes when there is a choice.
+This cannot detect picking different cards or buying a different item
+within the same action kind. No masks or weights are saved.
+
+### M5 Pro experiment
+
+A frozen Red Deck, White Stake Ante 4 sample from checkpoint 27,700 used
+32 games starting at seed 7103545, sampling seed 12345 and shuffle seed
+12346. The example command above uses its own single seed for collection.
+
+| Specialist | Deck rows / padded rows | Top legal kind changed / decisions with a choice |
+|---|---:|---:|
+| Shop | 86,808 / 159,466 | 36 / 1,535 (2.3%) |
+| Blind | 157,896 / 272,222 | 380 / 2,751 (13.8%) |
+
+Deck rows accounted for 56.7% of padded inputs. Removing them would cut
+the per-head attention pair count from 53,565,640 to 12,674,600. Sharing
+identical cards through the first query, key and value projections had
+overlapping warm PPO timings with the baseline (2.34 vs 2.38 seconds
+median). Once attention mixes in the game state, identical cards can
+require different representations.
+
+An isolated experiment averaged groups of four adjacent catalogue embeddings
+and weighted each group's attention by its visible row count. On 4,324
+frozen decisions, three warm CPU trials per version gave median PPO times
+of 2.36 seconds with full decks and 2.02 seconds with grouping for both
+specialists. The replay actions came from the full policy, so these timings
+only measure computation. Restoring the original weights and playing the
+same 128 deterministic games starting at evaluation seed 20260728 gave
+
+| Catalogue representation | Ante 4 clears |
+|---|---:|
+| Full for both | 58/128 |
+| Grouped for shop only | 52/128 |
+| Grouped for both | 8/128 |
+
+These results measure immediate transfer from the existing checkpoint.
+They do not establish how a model trained with grouping would play. The
+trainer retains full catalogue attention.
+
 ## Batch-first PPO attention
 
 During replay the learner keeps the game dimension first. The existing
