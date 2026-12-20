@@ -490,7 +490,7 @@ class GamePolicy(nn.Module):
         bounds.append((start, len(lengths)))
         return bounds
 
-    def _readout(self, hidden, padding, spans, output_tables):
+    def _replay_attention(self, hidden, present, spans, output_tables):
         """Query only needed final outputs, keeping every token as a key and value."""
         rows = []
         selected = {}
@@ -500,20 +500,42 @@ class GamePolicy(nn.Module):
                 rows.extend(range(span.start, span.stop))
                 selected[name] = slice(start, len(rows))
 
-        # This is the pre-norm encoder layer with a shorter query sequence.
-        # Normalization and the feed-forward network act independently per row.
-        layer = self.attention[-1]
         indices = torch.tensor(rows, device=hidden.device)
+        # SDPA accepts a broadcast mask where True means the key is visible.
+        mask = present[:, None, None, :]
+        for index, layer in enumerate(self.attention):
+            final = index == len(self.attention) - 1
+            hidden = self._replay_layer(layer, hidden, mask, indices if final else None)
+        return hidden, selected
+
+    @staticmethod
+    def _replay_layer(layer, hidden, mask, indices):
+        """Pre-norm transformer with batch-first projections and zero dropout."""
+        attn = layer.self_attn
         context = layer.norm1(hidden)
-        query = context.index_select(1, indices)
-        attended, _ = layer.self_attn(
-            query, context, context, key_padding_mask=padding, need_weights=False
+        weight, bias = attn.in_proj_weight, attn.in_proj_bias
+        if indices is None:
+            query, key, value = F.linear(context, weight, bias).chunk(3, -1)
+        else:
+            # Only the last layer can discard unused query rows.
+            width = attn.embed_dim
+            query = F.linear(
+                context.index_select(1, indices), weight[:width], bias[:width]
+            )
+            key, value = F.linear(context, weight[width:], bias[width:]).chunk(2, -1)
+            hidden = hidden.index_select(1, indices)
+
+        def heads(x):
+            return x.unflatten(-1, (attn.num_heads, attn.head_dim)).transpose(1, 2)
+
+        # Keep Q/K/V as views of the packed projections through attention.
+        attended = F.scaled_dot_product_attention(
+            heads(query), heads(key), heads(value), attn_mask=mask
         )
-        hidden = hidden.index_select(1, indices) + layer.dropout1(attended)
-        ff = layer.linear2(
-            layer.dropout(layer.activation(layer.linear1(layer.norm2(hidden))))
+        hidden = hidden + attn.out_proj(attended.transpose(1, 2).flatten(2))
+        return hidden + layer.linear2(
+            layer.activation(layer.linear1(layer.norm2(hidden)))
         )
-        return hidden + layer.dropout2(ff), selected
 
     def forward_batch(self, batch, *, output_tables=None):
         # Empty collections have no tokens to encode. Besides wasting work,
@@ -548,14 +570,17 @@ class GamePolicy(nn.Module):
                     + self.positions(torch.arange(size, device=hidden.device))[None]
                 )
             chunks.append(hidden)
-            masks.append(~batch.present[name])
+            masks.append(batch.present[name])
             offset += size
-        hidden, padding = torch.cat(chunks, 1), torch.cat(masks, 1)
-        for index, layer in enumerate(self.attention):
-            if output_tables is not None and index == len(self.attention) - 1:
-                hidden, spans = self._readout(hidden, padding, spans, output_tables)
-            else:
+        hidden, present = torch.cat(chunks, 1), torch.cat(masks, 1)
+        if output_tables is None:
+            padding = ~present
+            for layer in self.attention:
                 hidden = layer(hidden, src_key_padding_mask=padding)
+        else:
+            hidden, spans = self._replay_attention(
+                hidden, present, spans, output_tables
+            )
         hidden = self.norm(hidden)
         state = hidden[:, 0]
         return PolicyOutput(

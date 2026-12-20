@@ -1,5 +1,50 @@
 # Training performance
 
+## Batch-first PPO attention
+
+During replay the learner keeps the game dimension first. The existing
+attention weights project all queries, keys and values together in earlier
+layers. The final layer projects just the requested queries and still uses
+all keys and values. Each head views the projection directly. One visibility
+mask broadcasts over heads and queries, with True marking a visible key.
+The residuals, pre-normalization, activation and zero dropout match the
+policy's transformer layers. Gameplay and rehearsal still use the full
+encoder. The checkpoint layout and training settings are unchanged.
+
+On an M5 Pro, six warm PPO runs per version used the same 32 frozen Ante 4
+games from checkpoint 27,700, six CPU threads, concurrent specialists,
+two epochs, 4,324 decisions and 36 optimizer steps. Each run restored
+the weights, Adam state and shuffle seed. The versions ran in alternating
+order within pairs after a warmup each.
+
+| PPO replay | Median | Range |
+|---|---:|---:|
+| Previous | 2.517 s | 2.456–2.938 s |
+| Batch-first | 2.363 s | 2.300–2.449 s |
+
+The median fell 6.1%. Gradients and outputs match the full policy within
+floating-point tolerance. Different rounding can affect later training.
+A separate CPU profiler check on 32 mixed observations counted 6,708,960
+destination elements in `aten::copy_` calls before the change and
+2,420,896 after it across one policy forward and backward pass. That
+count measures tensor elements, not bytes or elapsed time.
+
+One isolated 1,024-game iteration from checkpoint 27,700 also reproduced
+the earlier workload of 161,056 accepted actions, zero rejections and 1,260
+optimizer steps. The table excludes startup and baseline evaluation. These
+are individual runs at different times, so the savings are approximate.
+
+| Stage | Previous | Batch-first |
+|---|---:|---:|
+| Gameplay | 18.70 s | 18.27 s |
+| PPO and replay capture/export | 97.05 s | 90.64 s |
+| Iteration | 115.75 s | 108.91 s |
+
+A separate experiment identified 136 distinct deck inputs in 13,376 shop
+catalogue rows. Grouping exact duplicates and restoring their positions
+took enough time that the three warm trials overlapped the baseline
+(2.48 versus 2.52 seconds median). The trainer keeps the original encoder.
+
 ## PPO prefetch
 
 With `BALATRO_PREFETCH_PPO=true`, each active specialist has one CPU thread

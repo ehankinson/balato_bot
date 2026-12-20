@@ -679,3 +679,18 @@ def test_replay_readout_matches_full_outputs_and_context_gradients(
     assert policy.encoders["deck_catalogue"].features[0].weight.grad.abs().sum() > 0
     for a, b in zip(policy.parameters(), reference.parameters(), strict=True):
         torch.testing.assert_close(a.grad, b.grad, atol=2e-6, rtol=1e-4)
+
+
+def test_replay_attention_keeps_games_independent_and_ignores_padded_keys():
+    torch.manual_seed(183)
+    policy = GamePolicy(ModelConfig(width=32, heads=4, depth=3))
+    short, long = observation(3), observation(8)
+    expected = policy([short])
+    batch = policy.prepare([long, short])
+    # Make the masked slots point at real cards belonging to the other game.
+    # They must stay invisible to every layer, including the final readout.
+    batch.positions["hand"][1, 3:] = batch.positions["hand"][0, 3:]
+    actual = policy.forward_batch(batch, output_tables={"hand"})
+    torch.testing.assert_close(actual.value[1], expected.value[0])
+    torch.testing.assert_close(actual.action_logits[1], expected.action_logits[0])
+    torch.testing.assert_close(actual.rows["hand"][1, :3], expected.rows["hand"][0])
