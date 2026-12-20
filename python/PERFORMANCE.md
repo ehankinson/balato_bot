@@ -1,5 +1,75 @@
 # Training performance
 
+## Final attention layer during PPO
+
+PPO replays saved actions. A minibatch that only needs the action kind and
+critic value reads the run token. Replaying a hand choice also needs card
+rows. A shop purchase can need the shop item rows. The learner takes the
+union of collections referenced by the choices in each attention chunk.
+
+```mermaid
+flowchart TD
+    A[All observation tokens] --> B[Earlier transformer layers]
+    B --> K[All keys and values with the original padding mask]
+    B --> Q[Run token and requested collection queries]
+    T[Saved PPO choices] --> Q
+    Q --> F[Final attention layer]
+    K --> F
+    F --> N[Residual and feed-forward calculations on requested rows]
+    N --> V[Critic value and action logits]
+    N --> R[Replay saved actions]
+    V --> L[PPO loss]
+    R --> L
+```
+
+The final layer can compute each query independently because keys and
+values come from the inputs to that layer. Every earlier layer still updates
+all tokens. The final feed-forward network and layer normalization operate
+on individual rows. Gradients therefore reach contextual features such as
+the deck catalogue through keys and values even if no action directly
+selects them. The original collection order and local slot indices are
+preserved. Gameplay, evaluation and hand rehearsal retain full outputs.
+
+The optimization runs for both specialists, with or without the input cache.
+Weights and optimizer checkpoints keep their existing layout. Floating-point
+operation order can change, so subsequent training can diverge. The trainer
+accumulates per-specialist loss reports in CPU float64 to reduce rounding
+when summing positive and negative minibatch losses. This leaves model and
+gradient precision unchanged.
+
+### Mac measurements
+
+The baseline and optimized trainer each ran one isolated Ante 4 iteration
+from checkpoint 27,700 using the local profile of 1,024 games, two epochs,
+minibatches of 256 and concurrent CPU specialists. Both recorded 161,056
+accepted actions, zero rejections, 1,260 optimizer steps, identical boss
+replays and 20.1% sampled wins. These wins came from the initial policy
+before the optimizer steps, so they cannot measure learning quality.
+
+| Stage | Previous | Selective final queries |
+|---|---:|---:|
+| Gameplay | 18.26 s | 18.70 s |
+| PPO and replay capture/export | 113.70 s | 97.05 s |
+| Total | 131.96 s | 115.75 s |
+| Peak process RSS | 3.19 GB | 3.07 GB |
+
+Neither run included scheduled evaluation or hand rehearsal. Some short
+tests overlapped the baseline. Treat the 12.3% total reduction as an estimate.
+
+A preliminary final-layer probe on 32 frozen games needed 103,807 of
+430,877 padded output rows across one pass. Using six CPU threads and
+three warm repeats, the median forward and backward times for that layer
+fell from 142 and 287 ms to 57 and 128 ms. The probe used a squared-output
+loss on the requested rows. The baseline gathered those outputs after full
+attention. The prototype gathered queries before attention using slices,
+while the trainer uses an index tensor.
+
+The end-to-end PPO comparison reused the same 4,324 decisions, two epochs
+and 36 optimizer steps per repeat. Four runs of each implementation were
+interleaved, restoring initial weights, Adam state and shuffle seed each
+time. Median PPO time fell from 2.878 to 2.487 seconds (13.6%). The
+observed ranges were 2.864–2.933 and 2.472–2.607 seconds respectively.
+
 ## Sharing computation across candidate hands
 
 The trained hand head's first layer is linear. For eight playable cards there

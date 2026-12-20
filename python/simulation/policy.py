@@ -490,7 +490,32 @@ class GamePolicy(nn.Module):
         bounds.append((start, len(lengths)))
         return bounds
 
-    def forward_batch(self, batch):
+    def _readout(self, hidden, padding, spans, output_tables):
+        """Query only needed final outputs, keeping every token as a key and value."""
+        rows = []
+        selected = {}
+        for name, span in spans.items():
+            if name == "run" or name in output_tables:
+                start = len(rows)
+                rows.extend(range(span.start, span.stop))
+                selected[name] = slice(start, len(rows))
+
+        # This is the pre-norm encoder layer with a shorter query sequence.
+        # Normalization and the feed-forward network act independently per row.
+        layer = self.attention[-1]
+        indices = torch.tensor(rows, device=hidden.device)
+        context = layer.norm1(hidden)
+        query = context.index_select(1, indices)
+        attended, _ = layer.self_attn(
+            query, context, context, key_padding_mask=padding, need_weights=False
+        )
+        hidden = hidden.index_select(1, indices) + layer.dropout1(attended)
+        ff = layer.linear2(
+            layer.dropout(layer.activation(layer.linear1(layer.norm2(hidden))))
+        )
+        return hidden + layer.dropout2(ff), selected
+
+    def forward_batch(self, batch, *, output_tables=None):
         # Empty collections have no tokens to encode. Besides wasting work,
         # empty embedding/index operations can fail during MPS backward.
         encoded = {
@@ -526,8 +551,11 @@ class GamePolicy(nn.Module):
             masks.append(~batch.present[name])
             offset += size
         hidden, padding = torch.cat(chunks, 1), torch.cat(masks, 1)
-        for layer in self.attention:
-            hidden = layer(hidden, src_key_padding_mask=padding)
+        for index, layer in enumerate(self.attention):
+            if output_tables is not None and index == len(self.attention) - 1:
+                hidden, spans = self._readout(hidden, padding, spans, output_tables)
+            else:
+                hidden = layer(hidden, src_key_padding_mask=padding)
         hidden = self.norm(hidden)
         state = hidden[:, 0]
         return PolicyOutput(

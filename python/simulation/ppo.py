@@ -102,7 +102,8 @@ def update_specialist(
     old_logs = torch.tensor(
         [transition.old_log_prob for transition in transitions], device=device
     )
-    totals = torch.zeros(3)
+    # Reduce cancellation when accumulating signed policy losses across epochs.
+    totals = torch.zeros(3, dtype=torch.float64)
     updates = 0
     model.train()
     # Cache only within this update. A single epoch has no reuse.
@@ -130,15 +131,19 @@ def update_specialist(
                 weight = (stop - start) / len(selected)
                 chunk_idx = idx[start:stop]
                 if inputs is None:
-                    output = model(observations[start:stop])
+                    batch = model.prepare(observations[start:stop])
                 else:
                     batch = inputs.batch(model.limits, indices[start:stop])
-                    output = model.forward_batch(batch.to(device))
-                logs, entropy = evaluate_actions(
-                    model,
-                    output,
-                    [transition.trace for transition in selected[start:stop]],
-                )
+                traces = [step.trace for step in selected[start:stop]]
+                # PPO already knows which conditional choices will be replayed.
+                tables = {
+                    choice.collection
+                    for trace in traces
+                    for choice in trace.choices
+                    if choice.collection
+                }
+                output = model.forward_batch(batch.to(device), output_tables=tables)
+                logs, entropy = evaluate_actions(model, output, traces)
                 ratio = (logs - old_logs[chunk_idx]).exp()
                 policy_loss = -torch.minimum(
                     ratio * advantages[chunk_idx],

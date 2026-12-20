@@ -632,3 +632,50 @@ def test_ppo_cache_configuration(monkeypatch):
     assert TrainingConfig.from_env().cache_ppo_inputs
     with pytest.raises(ValueError, match="cache_ppo_inputs"):
         TrainingConfig(cache_ppo_inputs=1)
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize(
+    "tables", [set(), {"hand", "jokers", "shop_items", "blind_offers"}]
+)
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="MPS unavailable"
+            ),
+        ),
+    ],
+)
+def test_replay_readout_matches_full_outputs_and_context_gradients(
+    depth, tables, device
+):
+    torch.manual_seed(81)
+    policy = GamePolicy(ModelConfig(16, 2, depth, use_hand_head=True)).to(device)
+    reference = deepcopy(policy)
+    observations = [
+        with_jokers(observation(5)),
+        observation(8),
+        engine.new(12).observe(),
+    ]
+    batch = policy.prepare(observations).to(device)
+    output = policy.forward_batch(batch, output_tables=tables)
+    expected = reference(observations)
+    assert set(output.rows) == tables | {"run"}
+    assert output.lengths == expected.lengths
+    torch.testing.assert_close(output.value, expected.value)
+    torch.testing.assert_close(output.action_logits, expected.action_logits)
+    for name, rows in output.rows.items():
+        torch.testing.assert_close(rows, expected.rows[name])
+    for result in (output, expected):
+        loss = result.value.square().mean() + result.action_logits.square().mean()
+        for name in sorted(tables):
+            loss = loss + result.rows[name][..., 0].sum() / 100
+        loss.backward()
+    # Even unrequested deck rows must influence the retained queries.
+    assert policy.encoders["deck_catalogue"].features[0].weight.grad.abs().sum() > 0
+    for a, b in zip(policy.parameters(), reference.parameters(), strict=True):
+        torch.testing.assert_close(a.grad, b.grad, atol=2e-6, rtol=1e-4)
