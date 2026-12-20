@@ -1,5 +1,68 @@
 # Training performance
 
+## Sharing computation across candidate hands
+
+The trained hand head's first layer is linear. For eight playable cards there
+are up to 218 legal plays. The scorer computes one baseline vector with every
+card held, then computes how each card would change that vector in each of
+the five play positions. A layout matrix selects the baseline and the changes
+for each legal play. The next layer still sees every candidate individually.
+
+```mermaid
+flowchart TD
+    H[Encoded game and eight cards] --> A[One baseline with every card held]
+    H --> B[Eight cards × five possible positions]
+    A --> C[Combine the contributions for each legal play]
+    B --> C
+    C --> D[Up to 218 candidate vectors]
+    D --> E[Nonlinear layers]
+    E --> F[Action preference]
+    E --> G[Predicted log score]
+```
+
+For each selected card the change subtracts its held-card weights, adds
+the weights for its play position, updates visible rank and suit counts,
+and adds one fifth of the selection-size weight. Layouts group questions
+with identical legal choices. Results return in original game and candidate
+order. The cache stores only the fixed selection matrix. Weights and card
+representations are recomputed every forward pass. All parameter names and
+shapes are unchanged.
+
+The rearranged sums introduce small floating-point differences. On one
+sample of 581 play decisions from 32 seeded Ante 4 games, all top policy
+choices and top predicted scores matched the original implementation.
+Across 130,202 candidates the maximum absolute changes were 0.000025 in
+policy logits and 0.000021 in predicted log scores. Near ties and later
+optimizer updates can still lead to different trajectories.
+
+### Mac timings
+
+A six-thread CPU microbenchmark reused detached transformer outputs for
+the 581 play decisions across 11 batches. Median forward time fell from
+87.2 to 48.0 ms and backward time from 115.1 to 60.0 ms. These medians
+exclude one warmup and use four alternating repeats. The backward probe
+used mean squared policy logits to exercise the hand head and its input
+gradients. It excluded the transformer backward pass.
+
+| Full 1,024-game Ante 4 trial | Previous | Shared projections |
+|---|---:|---:|
+| Gameplay | 18.77 s | 18.63 s |
+| PPO and replay export | 118.07 s | 112.02 s |
+| Total | 136.84 s | 130.66 s |
+| Peak process RSS | 3.20 GB | 3.28 GB |
+
+Both runs used the same iteration 27,700 checkpoint, 161,056 accepted
+actions, zero rejections, 1,260 PPO steps and identical exported boss
+replays. Both sampled win rates were 20.1%. Neither included evaluation
+or scheduled rehearsal. These are single full runs, and some short tests
+overlapped the earlier run. The observed 4.5% total reduction is an estimate.
+
+An independent PPO comparison alternated the previous and optimized paths
+on the same frozen 4,324 decisions, restoring weights, optimizer state and
+shuffle seed for each repeat. Median time over four runs each fell from
+3.039 to 2.915 seconds (4.1%). The ranges overlapped. This comparison
+measures update speed and does not establish a learning-quality gain.
+
 ## PPO input preparation
 
 With the cache enabled, each specialist uses flat CPU tables for the observations it owns. With two

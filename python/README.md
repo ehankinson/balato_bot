@@ -130,6 +130,10 @@ Each optimizer updates only its specialist, and both finish before new games
 are collected. Scalar logs include `ppo/shop_update_count` and
 `ppo/blind_update_count`.
 
+The blind model [shares first-layer calculations across legal hands](PERFORMANCE.md#sharing-computation-across-candidate-hands)
+during play, PPO and rehearsal. Existing model and optimizer checkpoints work
+unchanged. Floating-point rounding can affect close decisions.
+
 ## Blind hand rehearsal
 
 Every **10 PPO iterations**, **100 supervised updates** teach only the blind

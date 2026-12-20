@@ -68,16 +68,22 @@ def _hand_targets(indices, required, allowed):
 
 @lru_cache(maxsize=128)
 def _candidate_layout(length, selections):
-    """Reuse validated, padded indices across games with identical legal subsets."""
-    indices = np.zeros((len(selections), 5), dtype=np.int64)
-    present = np.zeros(indices.shape, dtype=np.float32)
+    """Select the shared base and one (card, play position) term per played card."""
+    layout = np.zeros((len(selections), 1 + 5 * length), dtype=np.float32)
+    layout[:, 0] = 1
     for row, targets in enumerate(selections):
-        if (not 1 <= len(targets) <= 5 or tuple(sorted(set(targets))) != targets
-                or targets[0] < 0 or targets[-1] >= length):
+        if (
+            not 1 <= len(targets) <= 5
+            or tuple(sorted(set(targets))) != targets
+            or targets[0] < 0
+            or targets[-1] >= length
+        ):
             raise ValueError("candidates must be unique ascending legal card indices")
-        indices[row, :len(targets)] = targets
-        present[row, :len(targets)] = 1
-    return indices, present
+        for position, card in enumerate(targets):
+            layout[row, 1 + 5 * card + position] = 1
+    # Layouts first seen during inference are also used by autograd during PPO.
+    with torch.inference_mode(False):
+        return torch.from_numpy(layout)
 
 
 class HandHead(nn.Module):
@@ -94,54 +100,87 @@ class HandHead(nn.Module):
             nn.Linear(width * 2, 2),
         )
 
+    def _project_cards(self, encoded, slots):
+        """Factor the first linear layer without changing its learned parameters."""
+        layer = self.head[0]
+        width = encoded.state.shape[-1]
+        counts = encoded.hand_counts.shape[-1]
+        context, played, held, size, selected_counts, held_counts = layer.weight.split(
+            [width, 5 * width, width, 1, counts, counts], dim=1
+        )
+
+        # Begin with every real card held. Exclude padding, which can contain
+        # nonzero transformer states. Apply the first-layer bias only once.
+        indices = torch.tensor(slots, device=encoded.state.device)
+        cards = encoded.rows["hand"].index_select(0, indices)
+        identities = encoded.hand_counts.index_select(0, indices)
+        values = torch.cat((cards, identities), dim=-1)
+        lengths = torch.tensor(
+            [encoded.lengths[i]["hand"] for i in slots], device=cards.device
+        )
+        valid = torch.arange(cards.shape[1], device=cards.device) < lengths[:, None]
+        totals = (values * valid[..., None]).sum(1)
+        base = F.linear(
+            torch.cat((encoded.state.index_select(0, indices), totals), dim=1),
+            torch.cat((context, held, held_counts), dim=1),
+            layer.bias,
+        )
+
+        # Playing a card removes its held contribution and adds its position,
+        # selected rank/suit counts and one fifth of the selection-size weight.
+        card_weights = played.reshape(-1, 5, width) - held[:, None]
+        count_weights = (selected_counts - held_counts)[:, None].expand(-1, 5, -1)
+        weights = torch.cat((card_weights, count_weights), dim=2)
+        changes = F.linear(
+            values, weights.transpose(0, 1).flatten(0, 1), size[:, 0].repeat(5) / 5
+        )
+        return torch.cat(
+            (base[:, None], changes.reshape(len(slots), -1, layer.out_features)), dim=1
+        )
+
     def forward(self, encoded, candidates, slots=None):
         slots = list(range(len(encoded.lengths))) if slots is None else slots
         if not candidates or len(slots) != len(candidates):
             raise ValueError(
                 "encoded games and candidate lists must be nonempty and aligned"
             )
-        layouts = []
-        for slot, selections in zip(slots, candidates):
+        groups = {}
+        for index, (slot, selections) in enumerate(zip(slots, candidates)):
             if not selections:
                 raise ValueError("a question needs legal candidate selections")
             # bool and float keys can compare equal to cached integer indices.
             if any(type(i) is not int for targets in selections for i in targets):
-                raise ValueError("candidates must be unique ascending legal card indices")
-            layouts.append(_candidate_layout(
+                raise ValueError(
+                    "candidates must be unique ascending legal card indices"
+                )
+            layout = _candidate_layout(
                 encoded.lengths[slot]["hand"], tuple(map(tuple, selections))
-            ))
-        lengths = [len(question) for question in candidates]
-        cards = encoded.rows["hand"]
-        indices, present = (np.concatenate(parts) for parts in zip(*layouts))
-        indices = torch.as_tensor(indices, device=cards.device)
-        present = torch.as_tensor(present, device=cards.device, dtype=cards.dtype)
-        owners = torch.as_tensor(np.repeat(slots, lengths), device=cards.device)
-        # Padding rows hold hidden states too. Exclude them from both totals.
-        sizes = torch.tensor([r["hand"] for r in encoded.lengths], device=cards.device)
-        valid = torch.arange(cards.shape[1], device=cards.device)[None] < sizes[:, None]
-        card_totals = (cards * valid[..., None]).sum(1)
-        count_totals = (encoded.hand_counts * valid[..., None]).sum(1)
-        selected = cards[owners[:, None], indices] * present[:, :, None]
-        held = card_totals[owners] - selected.sum(1)
-        selected_counts = (
-            encoded.hand_counts[owners[:, None], indices] * present[:, :, None]
-        ).sum(1)
-        held_counts = count_totals[owners] - selected_counts
-        features = torch.cat(
-            (
-                encoded.state[owners],
-                selected.flatten(1),
-                held,
-                present.sum(1, keepdim=True) / 5,
-                selected_counts,
-                held_counts,
-            ),
-            -1,
-        )
-        return [
-            CandidatePredictions(output[:, 0], output[:, 1])
-            for output in self.head(features).split(lengths)
-        ]
+            )
+            # Cached CPU tensors group identical legal sets by object identity.
+            groups.setdefault(layout, []).append(index)
+
+        projected = self._project_cards(encoded, slots)
+        batches, order = [], []
+        for layout, indices in groups.items():
+            rows = projected
+            if len(groups) > 1:
+                rows = projected.index_select(
+                    0, torch.tensor(indices, device=projected.device)
+                )
+            # Only add terms before the first nonlinearity.
+            batches.append(
+                (layout.to(projected) @ rows[:, : layout.shape[1]]).flatten(0, 1)
+            )
+            order.extend(indices)
+        output = batches[0] if len(batches) == 1 else torch.cat(batches)
+        for i in range(1, len(self.head)):
+            output = self.head[i](output)
+
+        lengths = [len(candidates[i]) for i in order]
+        predictions = [None] * len(slots)
+        for i, scores in zip(order, output.split(lengths), strict=True):
+            predictions[i] = CandidatePredictions(scores[:, 0], scores[:, 1])
+        return predictions
 
 
 def score_prediction_loss(prediction, scores):
