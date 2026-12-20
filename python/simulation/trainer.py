@@ -27,6 +27,13 @@ from simulation.training_logging import (
 
 def train(config, *, progress_callback=None):
     run_started = perf_counter()
+    if config.centralized_inference:
+        print(
+            f"Shared inference | Device: {config.device} | "
+            f"Rust workers: {config.rollout_workers} | "
+            f"Game batch: {config.rollout_batch_size}",
+            flush=True,
+        )
     torch.manual_seed(config.seed)
     model = PairedPolicy(config.model, config.limits).to(config.device)
     optimizer = policy_optimizers(model, config.learning_rate)
@@ -146,7 +153,10 @@ def train(config, *, progress_callback=None):
     save_needed = True
     final_save_seconds = 0.0
     with (
-        RolloutPool(config.rollout_workers, config.model, config.limits) as rollouts,
+        RolloutPool(
+            config.rollout_workers, config.model, config.limits,
+            centralized=config.centralized_inference,
+        ) as rollouts,
         SummaryWriter(config.tensorboard_log_dir) as writer,
     ):
 

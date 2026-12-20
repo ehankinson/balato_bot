@@ -81,16 +81,62 @@ cutoffs and win rates as well as elapsed time. Different sampling devices and
 batch shapes can change trajectories. Repeat PPO trials with minibatches 512
 and 1024 separately. Larger minibatches change the number of optimizer steps.
 
-### Trainer settings
+## Shared inference
 
-- One rollout worker keeps a single Rust game batch and both specialists in
-  the trainer process. Set `BALATRO_DEVICE=cuda`, `BALATRO_ROLLOUT_WORKERS=1`
-  and `BALATRO_PARALLEL_PPO=false` for centralized CUDA inference and learning.
-  Choose `BALATRO_ROLLOUT_BATCH_SIZE` no larger than the game count. The two
-  policies process only their active slots in memory-bounded chunks.
-- Multiple workers keep inference and evaluation on CPU. With `BALATRO_DEVICE=cuda`
-  and `BALATRO_PARALLEL_PPO=false`, PPO and rehearsal can still use the GPU.
-  The Mac profile retains 18 CPU workers, batch size 16 and concurrent CPU PPO.
+Set these variables in the PC training profile after rebuilding the extension.
+The checkpoint, reward profile, optimizer settings and Ante target remain
+independent of the execution mode.
+
+```dotenv
+BALATRO_CENTRALIZED_INFERENCE=true
+BALATRO_DEVICE=cuda
+BALATRO_ROLLOUT_WORKERS=6
+BALATRO_ROLLOUT_BATCH_SIZE=256
+BALATRO_EPISODES_PER_UPDATE=256
+BALATRO_PARALLEL_PPO=false
+```
+
+One trainer process owns both policies and all optimizer state. The Rust
+batch owns a bounded Rayon thread pool for stepping independent games and
+encoding observations. Each decision round waits for those workers, groups
+active slots by specialist, runs inference on the selected device, then sends
+commands back in original slot order. Conditional legal masks still come
+from Rust between decisions. CPU simulation and GPU inference run in successive
+stages. The attention budget can split a specialist's batch into smaller chunks.
+
+When the game count exceeds the batch size and multiple native workers are
+enabled, sampled games with the same deck and stake reuse finished slots.
+Completed trajectories stay in input seed order. Mixed rules and deterministic
+evaluations use fixed batches. Changing the batching schedule changes the
+sampling RNG stream. Rehearsal and PPO still start after all games finish.
+
+Run a short test with a CUDA-enabled PyTorch installation before full games.
+This command exercises cutoffs and the shared accelerator. The limited horizon
+makes the win rate unsuitable for assessing play quality.
+
+```sh
+python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cuda --rollout-device cuda --engine-threads 6 --threads 6 --episodes 256 --rollout-batch-size 256 --horizon 8 --minibatch-size 256 --repeats 2
+```
+
+Use `--horizon 4096` for full games. Try 512 or 1,024 episodes with a 256-game
+batch to test refilling. Increase the batch size separately to measure the
+effect of larger forward passes. Watch host and GPU memory.
+
+### Shared inference results on the Mac
+
+A CPU-only comparison from iteration 27,700 used 256 games, six PyTorch
+threads, identical seeds and 39,725 identical commands. After warmup, one
+native thread took 14.13 and 14.07 seconds for rollout collection. Six took
+13.59 and 13.59 seconds. A separate six-worker full training iteration took
+44.36 seconds including 30.76 seconds in the training stage. The existing
+18-process CPU path remains the faster local choice on the measured games.
+A bounded Metal test with six native threads completed 2,048 decisions and
+two PPO passes over a frozen batch with no rejected actions. CUDA remains
+untested on this Mac.
+
+- With `BALATRO_CENTRALIZED_INFERENCE=false`, multiple workers each run their
+  own CPU copy during rollout and evaluation. PPO and rehearsal still use
+  `BALATRO_DEVICE`. The local Mac uses 18 processes and concurrent CPU PPO.
 - Use isolated output and log paths for experiments. Changing
   `BALATRO_EPISODES_PER_UPDATE` changes the training seed schedule. For 1,024
   games on this curriculum choose a disjoint seed range, for example

@@ -261,6 +261,7 @@ class BatchEnv:
         max_consecutive_rejections=32,
         rewards=None,
         *,
+        engine_threads=1,
         stop_after_ante=1,
         small_blind_only=False,
         boss_dataset=None,
@@ -289,7 +290,7 @@ class BatchEnv:
                 )
             self.boss_dataset = load_boss_dataset(boss_dataset)
         self.games = engine.new_batch(
-            np.array(seeds, dtype=np.uint64), decks=decks, stakes=stakes
+            np.array(seeds, dtype=np.uint64), decks=decks, stakes=stakes, threads=engine_threads
         )
         rewards = rewards if rewards is not None else RewardConfig()
         self.small_blind_only = small_blind_only

@@ -2,12 +2,14 @@
 use crate::core::action::{ActionConstraints, PermutationCollection, TargetCollection};
 use crate::core::batch::GameBatch;
 use crate::core::enums::{Decks, Stakes};
-use crate::core::game::ActionKind;
+use crate::core::game::{ActionKind, Game, GameAction};
 use crate::python_arrays::{self, Block};
 use numpy::{Element, PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::time::Instant;
 
 fn error(message: &str) -> PyErr {
@@ -101,20 +103,27 @@ const LENGTHS: [&str; 14] = [
 #[pyclass(name = "GameBatch")]
 pub(crate) struct PyGameBatch {
     batch: GameBatch,
+    workers: Option<ThreadPool>,
 }
 
 impl PyGameBatch {
+    fn observation_blocks(&self, py: Python<'_>) -> PyResult<Vec<python_arrays::Bundle>> {
+        let encode = |game: &Game| game.observe().map(python_arrays::observation_blocks);
+        let games = &self.batch.games;
+        // Only native data reaches workers. Convert errors and export NumPy on the caller.
+        let blocks = if let Some(workers) = &self.workers {
+            py.detach(|| workers.install(|| games.par_iter().map(encode).collect::<Vec<_>>()))
+        } else {
+            games.iter().map(encode).collect()
+        };
+        blocks
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(python_arrays::observation_error)
+    }
+
     fn observations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let bundles = self
-            .batch
-            .games
-            .iter()
-            .map(|game| {
-                game.observe()
-                    .map(python_arrays::observation_blocks)
-                    .map_err(python_arrays::observation_error)
-            })
-            .collect::<PyResult<Vec<_>>>()?;
+        let bundles = self.observation_blocks(py)?;
         python_arrays::padded(py, bundles, &LENGTHS)
     }
 }
@@ -328,42 +337,38 @@ impl PyGameBatch {
             .collect::<Vec<PyResult<_>>>();
         let decoded = started.elapsed().as_secs_f64();
         let engine_started = Instant::now();
-        let mut accepted = vec![false; n];
         let attempted: Vec<bool> = commands
             .chunks_exact(columns)
             .map(|row| row[0] != -1)
             .collect();
-        let mut errors: Vec<Option<String>> = vec![None; n];
-        for (index, command) in parsed.into_iter().enumerate() {
-            match command {
-                Ok(Some(command)) => match self.batch.games[index].apply_action(command) {
+        // Resolve Python errors before releasing the GIL. Each slot has its own RNG.
+        let parsed: Vec<_> = parsed
+            .into_iter()
+            .map(|r| r.map_err(|e| e.to_string()))
+            .collect();
+        let advance =
+            |(game, command): (&mut Game, Result<Option<GameAction>, String>)| match command {
+                Ok(Some(command)) => match game.apply_action(command) {
                     Ok(_) => {
-                        self.batch.games[index].next_step();
-                        accepted[index] = true;
+                        game.next_step();
+                        (true, None)
                     }
-                    Err(e) => errors[index] = Some(format!("{e:?}")),
+                    Err(e) => (false, Some(format!("{e:?}"))),
                 },
-                Ok(None) => {}
-                Err(e) => errors[index] = Some(e.to_string()),
-            }
-        }
+                Ok(None) => (false, None),
+                Err(e) => (false, Some(e)),
+            };
+        let games = &mut self.batch.games;
+        let (accepted, errors): (Vec<bool>, Vec<Option<String>>) = if let Some(workers) =
+            &self.workers
+        {
+            py.detach(|| workers.install(|| games.par_iter_mut().zip(parsed).map(advance).unzip()))
+        } else {
+            games.iter_mut().zip(parsed).map(advance).unzip()
+        };
         let engine_seconds = engine_started.elapsed().as_secs_f64();
         let encoded_started = Instant::now();
-        let observations = if observe {
-            Some(
-                self.batch
-                    .games
-                    .iter()
-                    .map(|game| {
-                        game.observe()
-                            .map(python_arrays::observation_blocks)
-                            .map_err(python_arrays::observation_error)
-                    })
-                    .collect::<PyResult<Vec<_>>>()?,
-            )
-        } else {
-            None
-        };
+        let observations = observe.then(|| self.observation_blocks(py)).transpose()?;
         let encode_seconds = encoded_started.elapsed().as_secs_f64();
         let export_started = Instant::now();
         let result = python_arrays::export(
@@ -430,11 +435,12 @@ impl PyGameBatch {
 }
 
 #[pyfunction]
-#[pyo3(signature=(seeds,decks=None,stakes=None))]
+#[pyo3(signature=(seeds,decks=None,stakes=None,*,threads=1))]
 pub(crate) fn new_batch(
     seeds: &Bound<'_, PyAny>,
     decks: Option<Vec<Decks>>,
     stakes: Option<Vec<Stakes>>,
+    threads: usize,
 ) -> PyResult<PyGameBatch> {
     let seeds = vector::<u64>(seeds)?;
     if seeds.is_empty() || seeds.len() > i32::MAX as usize {
@@ -445,7 +451,22 @@ pub(crate) fn new_batch(
     if decks.len() != seeds.len() || stakes.len() != seeds.len() {
         return Err(error("rule lengths differ from seeds"));
     }
+    if threads == 0 {
+        return Err(error("engine threads must be positive"));
+    }
+    let count = threads.min(seeds.len());
+    let workers = if count > 1 {
+        Some(
+            ThreadPoolBuilder::new()
+                .num_threads(count)
+                .build()
+                .map_err(|e| error(&format!("cannot start engine workers: {e}")))?,
+        )
+    } else {
+        None
+    };
     Ok(PyGameBatch {
+        workers,
         batch: GameBatch::new(&seeds, decks.into_iter().zip(stakes).collect()),
     })
 }

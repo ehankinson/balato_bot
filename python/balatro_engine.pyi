@@ -258,5 +258,7 @@ def new_batch(
     seeds: NDArray[np.uint64],
     decks: list[Deck] | None = None,
     stakes: list[Stake] | None = None,
+    *,
+    threads: int = 1,
 ) -> GameBatch: ...
 def build_profile() -> str: ...

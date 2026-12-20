@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
 import torch
+
+from simulation.agent import PairedPolicy
 from simulation.encoder import ResourceLimits
 from simulation.policy import ModelConfig
-from simulation.agent import PairedPolicy, policy_optimizers
 from simulation.rollout_pool import RolloutPool
 from simulation.trainer import train
 from simulation.training_config import TrainingConfig
@@ -150,10 +151,14 @@ def test_worker_evaluation_matches_serial_across_uneven_batches(randomize):
 
     torch.manual_seed(71)
     model = PairedPolicy(ModelConfig(16, 2, 1, use_hand_head=True)).eval()
-    options = dict(
-        episodes=7, seed=100, horizon=8, batch_size=3,
-        randomize_seeds=randomize, stop_after_ante=4
-    )
+    options = {
+        "episodes": 7,
+        "seed": 100,
+        "horizon": 8,
+        "batch_size": 3,
+        "randomize_seeds": randomize,
+        "stop_after_ante": 4,
+    }
     serial_entries = []
     worker_entries = []
     serial = evaluate_model(model, holdout_callback=serial_entries.extend, **options)
@@ -165,3 +170,102 @@ def test_worker_evaluation_matches_serial_across_uneven_batches(randomize):
     assert serial == parallel
     assert len(worker_entries) == 7
     assert serial_entries == worker_entries
+
+
+def test_centralized_workers_use_one_current_policy_and_keep_mixed_rules():
+    torch.manual_seed(35)
+    model = PairedPolicy(ModelConfig(16, 2, 1, use_hand_head=True))
+    with RolloutPool(1, model.config, model.limits) as serial:
+        expected = collect(serial, model, seed=42)
+    with RolloutPool(4, model.config, model.limits, centralized=True) as central:
+        assert central.engine_threads == 4
+        actual = collect(central, model, seed=42)
+        assert commands(expected) == commands(actual)
+        assert model.training
+        for left, right in zip(actual, expected, strict=True):
+            assert_observations_equal(left.final_observation, right.final_observation)
+            assert left.bootstrap_value == right.bootstrap_value
+        with torch.no_grad():
+            model.policies["shop"].value_head.weight.zero_()
+            model.policies["shop"].value_head.bias.fill_(19)
+        updated = collect(central, model, seed=42)
+        assert all(e.transitions[0].old_value == 19 for e in updated)
+
+
+def test_centralized_refill_preserves_seed_order_and_complete_trajectories(monkeypatch):
+    from simulation.env import BatchEnv, GameEnv
+
+    torch.manual_seed(32)
+    model = PairedPolicy(ModelConfig(16, 2, 1, use_hand_head=True))
+    seeds = list(range(15))
+    resets = []
+    reset = BatchEnv.reset
+
+    def record_reset(self, slots, new_seeds):
+        assert all(self.states[i].done for i in slots)
+        resets.extend(new_seeds)
+        return reset(self, slots, new_seeds)
+
+    monkeypatch.setattr(BatchEnv, "reset", record_reset)
+    with RolloutPool(3, model.config, model.limits, centralized=True) as pool:
+        episodes = pool.collect(
+            model,
+            seeds,
+            ["Red"] * len(seeds),
+            ["White"] * len(seeds),
+            horizon=10,
+            batch_size=4,
+            max_consecutive_rejections=32,
+            rewards=None,
+            seed=4,
+            small_blind_only=True,
+        )
+    assert resets == seeds[4:]
+    assert len({len(ep.transitions) for ep in episodes}) > 1
+    for seed, ep in zip(seeds, episodes, strict=True):
+        env = GameEnv(horizon=10, small_blind_only=True)
+        observation = env.reset(seed)
+        for transition in ep.transitions:
+            assert_observations_equal(transition.observation, observation)
+            result = env.step(transition.trace.command)
+            assert result.accepted == transition.accepted
+            assert result.reward == transition.reward
+            observation = result.observation
+        assert_observations_equal(observation, ep.final_observation)
+        assert result.end_reason == ep.end_reason
+        assert env.accepted_commands == ep.accepted_commands
+        if result.truncated:
+            with torch.no_grad():
+                expected = model.eval().values([observation]).item()
+            assert ep.bootstrap_value == pytest.approx(expected, abs=1e-5)
+        else:
+            assert ep.bootstrap_value == 0
+
+
+def test_centralized_training_from_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("BALATRO_CENTRALIZED_INFERENCE", "true")
+    assert TrainingConfig.from_env().centralized_inference
+    with pytest.raises(ValueError, match="centralized_inference"):
+        TrainingConfig(centralized_inference=1)
+    config = TrainingConfig(
+        iterations=1,
+        centralized_inference=True,
+        rollout_workers=3,
+        rollout_batch_size=4,
+        episodes_per_update=7,
+        decks=("Red",),
+        evaluation_interval=1,
+        evaluation_episodes=6,
+        fresh_evaluation_episodes=3,
+        model=ModelConfig(16, 2, 1, use_hand_head=True),
+        horizon=4,
+        seed=34,
+        checkpoint_path=str(tmp_path / "shared.pt"),
+        tensorboard_log_dir=str(tmp_path / "logs"),
+    )
+    train(config)
+    checkpoint = torch.load(config.checkpoint_path, weights_only=True)
+    assert checkpoint["iterations_completed"] == 1
+    assert checkpoint["evaluation"]["episodes"] == 6
+    assert checkpoint["training_config"]["centralized_inference"]
+    assert set(checkpoint["optimizer_state_dict"]) == {"shop", "blind"}

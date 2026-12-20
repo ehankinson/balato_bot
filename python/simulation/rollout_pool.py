@@ -1,4 +1,4 @@
-"""Process-parallel rollout shards. Each worker owns a CPU policy copy and Rust batch."""
+"""Roll out on CPU policy shards or a shared learner with native engine workers."""
 
 import itertools
 import signal
@@ -36,6 +36,7 @@ def _collect(
     small_blind_only,
     boss_dataset,
     boss_abilities,
+    engine_threads=1,
 ):
     torch.manual_seed(seed)
     return collect_runs(
@@ -47,6 +48,7 @@ def _collect(
         batch_size,
         max_consecutive_rejections,
         rewards,
+        engine_threads=engine_threads,
         stop_after_ante=stop_after_ante,
         small_blind_only=small_blind_only,
         boss_dataset=boss_dataset,
@@ -100,13 +102,17 @@ class RolloutPool:
     """Collect games across workers while returning episodes in game order.
 
     Deck and stake names are resolved inside each process because engine enums
-    cannot be pickled. With one worker, collection stays in the calling process.
+    cannot be pickled. In centralized mode, the caller owns one policy pair and
+    the Rust batch owns the worker threads. No subprocesses are created.
     """
 
-    def __init__(self, workers, model_config, limits):
+    def __init__(self, workers, model_config, limits, *, centralized=False):
         if workers <= 0:
             raise ValueError("rollout workers must be positive")
-        self.workers = workers
+        # Parallelize one layer only. Central inference owns the only model
+        # and directly reads the results of all native workers, without IPC.
+        self.engine_threads = workers if centralized else 1
+        self.workers = 1 if centralized else workers
         self._executor = (
             ProcessPoolExecutor(
                 max_workers=workers,
@@ -114,7 +120,7 @@ class RolloutPool:
                 initializer=_initialize_worker,
                 initargs=(model_config, limits),
             )
-            if workers > 1
+            if self.workers > 1
             else None
         )
 
@@ -138,8 +144,14 @@ class RolloutPool:
         state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
         futures = [
             self._executor.submit(
-                _evaluate_batch, state, seeds[start:start + batch_size],
-                decks[start:start + batch_size], stake, horizon, capture, options,
+                _evaluate_batch,
+                state,
+                seeds[start : start + batch_size],
+                decks[start : start + batch_size],
+                stake,
+                horizon,
+                capture,
+                options,
             )
             for start in range(0, len(seeds), batch_size)
         ]
@@ -182,6 +194,7 @@ class RolloutPool:
                 small_blind_only,
                 boss_dataset,
                 boss_abilities,
+                engine_threads=self.engine_threads,
             )
         if self._executor is None:
             raise RuntimeError("rollout pool is closed")

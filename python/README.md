@@ -12,6 +12,12 @@ They share the visible game state and team objective, with no shared weights.
 The phase router chooses who acts; a pack follows its recorded return phase.
 There is no learned coordinator or separate inference-time hand scorer.
 
+For shared inference on one accelerator, set `BALATRO_CENTRALIZED_INFERENCE=true`.
+The learner owns both specialists, and `BALATRO_ROLLOUT_WORKERS` sets the number
+of Rust threads for each batch. The default remains the CPU process pool. See
+[shared inference setup](PERFORMANCE.md#shared-inference) for the benchmark,
+device settings and limits.
+
 The batched decoder requires the Rust extension from this branch. From
 `python/`, rebuild after switching branches. Use a Python environment with the
 appropriate PyTorch build for your device.

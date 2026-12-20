@@ -105,6 +105,8 @@ def evaluate_model(
     stake_name = next(name for name, s in vars(engine.Stake).items()
                       if isinstance(s, engine.Stake) and s == stake)
     capture = holdout_callback is not None
+    if pool is not None:
+        env_options["engine_threads"] = pool.engine_threads
     if pool is not None and pool.workers > 1:
         outcomes = pool.evaluation_batches(
             model, seeds, deck_names, stake_name, horizon, batch_size, capture, env_options

@@ -14,4 +14,5 @@ itertools = "0.15.0"
 numpy = "0.29.0"
 pyo3 = { version = "0.29.0", features = ["extension-module"] }
 rand = "0.10.3"
+rayon = "1.11"
 use-combinatorics = "0.0.6"

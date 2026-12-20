@@ -42,6 +42,7 @@ def run_benchmark(
     device="cpu",
     ante4=False,
     rollout_device="cpu",
+    engine_threads=1,
 ):
     """Collect once, then time equivalent PPO updates from the same initial state."""
     positive = {
@@ -50,6 +51,7 @@ def run_benchmark(
         "rollout_batch_size": rollout_batch_size,
         "repeats": repeats,
         "threads": threads,
+        "engine_threads": engine_threads,
         "ppo_epochs": ppo_epochs,
         "minibatch_size": minibatch_size,
     }
@@ -89,6 +91,7 @@ def run_benchmark(
         horizon,
         rollout_batch_size,
         stochastic=True,
+        engine_threads=engine_threads,
         stop_after_ante=target,
         rewards=ANTE4_REWARDS if ante4 else None,
     )
@@ -168,6 +171,7 @@ def run_benchmark(
             "decks": list(deck_names),
             "stop_after_ante": target,
             "rollout_device": rollout_device,
+            "engine_threads": engine_threads,
             "stake": "White",
             "horizon": horizon,
             "rollout_batch_size": rollout_batch_size,
@@ -210,6 +214,7 @@ def main():
     parser.add_argument("--rollout-batch-size", type=int, default=64)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--engine-threads", type=int, default=1)
     parser.add_argument("--ppo-epochs", type=int, default=2)
     parser.add_argument("--parallel-ppo", action="store_true")
     parser.add_argument("--minibatch-size", type=int, default=64)
@@ -242,6 +247,7 @@ def main():
             device=args.device,
             ante4=args.ante4,
             rollout_device=args.rollout_device,
+            engine_threads=args.engine_threads,
         )
     except ValueError as error:
         parser.error(str(error))

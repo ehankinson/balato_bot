@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from simulation.decoder import ActionTrace, decode_action
@@ -95,12 +94,15 @@ def collect_episode(model, env, seed, stochastic=True):
     )
 
 
-def collect_episodes(model, env, stochastic=True):
+def collect_episodes(model, env, stochastic=True, *, pending_seeds=()):
     """Advance live slots together. Finished observations survive until explicit reset."""
     from simulation.decoder import decode_agent_batch
 
     transitions = [[] for _ in env.states]
-    completed = [None for _ in env.states]
+    # Game IDs stay in seed order even when a shorter game frees its slot first.
+    game_ids = list(range(len(env.states)))
+    completed = [None] * (len(env.states) + len(pending_seeds))
+    cursor = 0
     was_training = model.training
     model.eval()
     try:
@@ -113,10 +115,7 @@ def collect_episodes(model, env, stochastic=True):
                 )
                 # Transfer statistics together, rather than reading a GPU scalar per slot.
                 stats = (
-                    torch.stack((decoded.log_probs, values), -1)
-                    .detach()
-                    .cpu()
-                    .numpy()
+                    torch.stack((decoded.log_probs, values), -1).detach().cpu().numpy()
                 )
                 results = env.step(decoded.commands)
                 for index, result in enumerate(results.results):
@@ -163,12 +162,19 @@ def collect_episodes(model, env, stochastic=True):
                     )
                     bootstrap = dict(zip(truncated, values.tolist()))
                 for index in finished:
-                    completed[index] = Episode(
+                    completed[game_ids[index]] = Episode(
                         tuple(transitions[index]),
                         bootstrap.get(index, 0.0),
                         results.results[index].end_reason,
                         env.states[index].accepted_commands,
                     )
+                if finished and cursor < len(pending_seeds):
+                    refill = finished[: len(pending_seeds) - cursor]
+                    env.reset(refill, pending_seeds[cursor : cursor + len(refill)])
+                    for index in refill:
+                        game_ids[index] = len(env.states) + cursor
+                        transitions[index] = []
+                        cursor += 1
     finally:
         model.train(was_training)
     return completed
@@ -190,6 +196,7 @@ def collect_runs(
     boss_dataset=None,
     boss_abilities=False,
     boss_split="train",
+    engine_threads=1,
 ):
     from simulation.env import BatchEnv
 
@@ -197,6 +204,15 @@ def collect_runs(
         raise ValueError("rollout batch size must be positive")
     if not (len(seeds) == len(decks) == len(stakes)):
         raise ValueError("run configuration lengths differ")
+    # Rust resets keep each slot's original deck and stake. Mixed rules
+    # therefore use fixed waves. Evaluation keeps fixed batch boundaries too.
+    refill = (
+        engine_threads > 1
+        and stochastic
+        and len(seeds) > batch_size
+        and all(d == decks[0] for d in decks)
+        and all(s == stakes[0] for s in stakes)
+    )
     episodes = []
     for start in range(0, len(seeds), batch_size):
         stop = start + batch_size
@@ -207,11 +223,14 @@ def collect_runs(
             horizon,
             max_consecutive_rejections,
             rewards,
+            engine_threads=engine_threads,
             stop_after_ante=stop_after_ante,
             small_blind_only=small_blind_only,
             boss_dataset=boss_dataset,
             boss_abilities=boss_abilities,
             boss_split=boss_split,
         )
+        if refill:
+            return collect_episodes(model, env, stochastic, pending_seeds=seeds[stop:])
         episodes.extend(collect_episodes(model, env, stochastic))
     return episodes

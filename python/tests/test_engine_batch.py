@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
-from simulation.decoder import Command, pack_commands
-from simulation.encoder import unbatch_observations
 
 import balatro_engine as engine
+from simulation.decoder import Command, pack_commands
+from simulation.encoder import unbatch_observations
 
 
 def batch(seeds=(0, 1), decks=None):
@@ -348,3 +348,30 @@ def test_compact_constraints_reject_invalid_slots_without_mutation(slots):
             np.zeros((1, 1), dtype=np.int32), slots=np.array(slots, dtype=np.int32),
         )
     same(before, games.observe())
+
+
+def test_native_workers_preserve_slot_order_errors_and_reset():
+    seeds = np.arange(8, dtype=np.uint64)
+    single = engine.new_batch(seeds)
+    threaded = engine.new_batch(seeds, threads=4)
+    same(threaded.observe(), single.observe())
+    for actions in (
+        [Command(0, source=0)] * 8,
+        [Command(3, targets=(1, 4)), None, Command(2, targets=(99,)), Command(0)] * 2,
+        [Command(2, targets=(0, 1, 2, 3, 4))] * 8,
+    ):
+        commands = pack_commands(actions)
+        reference = single.step(commands)
+        actual = threaded.step(commands)
+        same(actual.pop("observations"), reference.pop("observations"))
+        same(actual, reference)
+    for games in (single, threaded):
+        games.reset(np.array([6, 1], dtype=np.int32), np.array([30, 31], dtype=np.uint64))
+    same(single.observe(), threaded.observe())
+    malformed = pack_commands([Command(3, targets=(0,))] * 8)
+    malformed[-1, 0] = -2
+    with pytest.raises(ValueError):
+        threaded.step(malformed)
+    same(single.observe(), threaded.observe())
+    with pytest.raises(ValueError, match="threads must be positive"):
+        engine.new_batch(seeds, threads=0)

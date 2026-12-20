@@ -14,6 +14,7 @@ class TrainingConfig:
     episodes_per_update: int = 4
     rollout_batch_size: int = 16
     rollout_workers: int = 1
+    centralized_inference: bool = False
     ppo_epochs: int = 4
     parallel_ppo: bool = False
     minibatch_size: int = 16
@@ -71,6 +72,8 @@ class TrainingConfig:
         rate = self.hand_rehearsal_learning_rate
         if rate is not None and (not math.isfinite(rate) or rate <= 0):
             raise ValueError("hand_rehearsal_learning_rate must be finite and positive")
+        if type(self.centralized_inference) is not bool:
+            raise ValueError("centralized_inference must be a boolean")
         if type(self.parallel_ppo) is not bool:
             raise ValueError("parallel_ppo must be a boolean")
         if self.parallel_ppo and self.device != "cpu":

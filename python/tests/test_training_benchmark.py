@@ -1,4 +1,5 @@
 import pytest
+
 from simulation.policy import ModelConfig
 from simulation.training_benchmark import run_benchmark
 
@@ -56,13 +57,13 @@ def test_benchmark_rejects_invalid_workload():
 
 
 def test_benchmark_exercises_parallel_specialists_without_changing_workload():
-    options = dict(
-        episodes=2,
-        horizon=4,
-        repeats=1,
-        threads=1,
-        model_config=ModelConfig(width=8, heads=2, depth=1),
-    )
+    options = {
+        "episodes": 2,
+        "horizon": 4,
+        "repeats": 1,
+        "threads": 1,
+        "model_config": ModelConfig(width=8, heads=2, depth=1),
+    }
     sequential = run_benchmark(**options)
     parallel = run_benchmark(**options, parallel_ppo=True)
     assert parallel["workload"]["parallel_ppo"] is True
@@ -98,8 +99,10 @@ def test_ante_four_benchmark_reports_warm_timing_and_separate_rollout_device():
         repeats=2,
         threads=1,
         ante4=True,
+        engine_threads=2,
         model_config=ModelConfig(8, 2, 1, use_hand_head=True),
     )
+    assert report["workload"]["engine_threads"] == 2
     assert report["workload"]["stop_after_ante"] == 4
     assert report["workload"]["decks"] == ["Red"]
     assert report["workload"]["rollout_device"] == "cpu"
@@ -119,6 +122,7 @@ def test_benchmark_rejects_unavailable_device(monkeypatch):
 
 def test_decision_benchmark_reports_live_games_and_preserves_weights():
     import torch
+
     from simulation.agent import PairedPolicy
     from simulation.inference_benchmark import benchmark_decisions
 

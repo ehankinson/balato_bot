@@ -28,7 +28,7 @@ numeric!(i32, I32);
 numeric!(i64, I64);
 numeric!(f32, F32);
 numeric!(bool, Bool);
-type Bundle = Vec<(String, Block)>;
+pub(crate) type Bundle = Vec<(String, Block)>;
 fn vector<T: Numeric>(bundle: &mut Bundle, key: &str, data: Vec<T>) {
     bundle.push((key.to_owned(), T::block(vec![data.len()], data)));
 }
