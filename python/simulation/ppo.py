@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import torch
 
 from simulation.agent import ROLES, decision_owner
-from simulation.decoder import evaluate_actions
+from simulation.decoder import ActionTrace, evaluate_actions
+from simulation.policy import PreparedBatch
 
 
 @dataclass(frozen=True)
@@ -93,19 +95,19 @@ def update_policy(model, optimizer, episodes, config):
     )
 
 
-def update_specialist(
-    model, optimizer, transitions, returns, advantages, config, epoch_orders
-):
-    """Optimize one policy against its part of the already-computed team targets."""
-    device = next(model.parameters()).device
-    returns, advantages = returns.to(device), advantages.to(device)
-    old_logs = torch.tensor(
-        [transition.old_log_prob for transition in transitions], device=device
-    )
-    # Reduce cancellation when accumulating signed policy losses across epochs.
-    totals = torch.zeros(3, dtype=torch.float64)
-    updates = 0
-    model.train()
+@dataclass
+class _ReplayChunk:
+    batch: PreparedBatch
+    traces: list[ActionTrace]
+    tables: set[str]
+    indices: torch.Tensor
+    weight: float
+    first: bool
+    last: bool
+
+
+def _prepare_chunks(model, transitions, config, epoch_orders):
+    """CPU-only preparation. Never read trainable weights or consume the RNG."""
     # Cache only within this update. A single epoch has no reuse.
     inputs = (
         model.prepare_inputs([step.observation for step in transitions])
@@ -121,15 +123,7 @@ def update_specialist(
                 bounds = model.chunk_bounds(observations)
             else:
                 bounds = model.chunk_lengths([inputs.lengths[i] for i in slots])
-            idx = indices.to(device)
-            # Chunks keep each padded attention batch within the resource limits.
-            # Each chunk's mean is weighted by its share, so the sum equals the
-            # full-minibatch mean and one optimizer step covers the whole minibatch.
-            optimizer.zero_grad(set_to_none=True)
-            minibatch = torch.zeros(3)
             for start, stop in bounds:
-                weight = (stop - start) / len(selected)
-                chunk_idx = idx[start:stop]
                 if inputs is None:
                     batch = model.prepare(observations[start:stop])
                 else:
@@ -142,30 +136,81 @@ def update_specialist(
                     for choice in trace.choices
                     if choice.collection
                 }
-                output = model.forward_batch(batch.to(device), output_tables=tables)
-                logs, entropy = evaluate_actions(model, output, traces)
-                ratio = (logs - old_logs[chunk_idx]).exp()
-                policy_loss = -torch.minimum(
-                    ratio * advantages[chunk_idx],
-                    ratio.clamp(1 - config.clip_ratio, 1 + config.clip_ratio)
-                    * advantages[chunk_idx],
-                ).mean()
-                value_loss = (output.value - returns[chunk_idx]).square().mean()
-                loss = (
-                    policy_loss
-                    + config.value_loss_coefficient * value_loss
-                    - config.entropy_coefficient * entropy.mean()
+                yield _ReplayChunk(
+                    batch,
+                    traces,
+                    tables,
+                    indices[start:stop],
+                    (stop - start) / len(selected),
+                    start == 0,
+                    stop == len(selected),
                 )
-                if not torch.isfinite(loss):
-                    raise FloatingPointError("non-finite PPO loss")
-                (weight * loss).backward()
-                minibatch += weight * torch.tensor(
-                    [
-                        float(policy_loss.detach()),
-                        float(value_loss.detach()),
-                        float(entropy.mean().detach()),
-                    ]
-                )
+
+
+def _ordered_chunks(chunks, pool):
+    if pool is None:
+        yield from chunks
+        return
+    # Advance the generator on a single worker. At most one future can be
+    # ahead of the learner, even for a large minibatch split by attention limits.
+    pending = pool.submit(next, chunks, None)
+    while (chunk := pending.result()) is not None:
+        pending = pool.submit(next, chunks, None)
+        yield chunk
+
+
+def update_specialist(
+    model, optimizer, transitions, returns, advantages, config, epoch_orders
+):
+    """Optimize one policy against its part of the already-computed team targets."""
+    device = next(model.parameters()).device
+    returns, advantages = returns.to(device), advantages.to(device)
+    old_logs = torch.tensor(
+        [transition.old_log_prob for transition in transitions], device=device
+    )
+    # Reduce cancellation when accumulating signed policy losses across epochs.
+    totals = torch.zeros(3, dtype=torch.float64)
+    updates = 0
+    model.train()
+    chunks = _prepare_chunks(model, transitions, config, epoch_orders)
+    # Join the producer before checkpoints or new rollouts, including on failure.
+    worker = ThreadPoolExecutor(max_workers=1) if config.prefetch_ppo else nullcontext()
+    with worker as pool:
+        for chunk in _ordered_chunks(chunks, pool):
+            # Accumulate all attention chunks before one minibatch update.
+            if chunk.first:
+                optimizer.zero_grad(set_to_none=True)
+                minibatch = torch.zeros(3)
+            chunk_idx = chunk.indices.to(device)
+            weight = chunk.weight
+            output = model.forward_batch(
+                chunk.batch.to(device), output_tables=chunk.tables
+            )
+            logs, entropy = evaluate_actions(model, output, chunk.traces)
+            ratio = (logs - old_logs[chunk_idx]).exp()
+            policy_loss = -torch.minimum(
+                ratio * advantages[chunk_idx],
+                ratio.clamp(1 - config.clip_ratio, 1 + config.clip_ratio)
+                * advantages[chunk_idx],
+            ).mean()
+            value_loss = (output.value - returns[chunk_idx]).square().mean()
+            loss = (
+                policy_loss
+                + config.value_loss_coefficient * value_loss
+                - config.entropy_coefficient * entropy.mean()
+            )
+            if not torch.isfinite(loss):
+                raise FloatingPointError("non-finite PPO loss")
+            (weight * loss).backward()
+            minibatch += weight * torch.tensor(
+                [
+                    float(policy_loss.detach()),
+                    float(value_loss.detach()),
+                    float(entropy.mean().detach()),
+                ]
+            )
+            if not chunk.last:
+                continue
             torch.nn.utils.clip_grad_norm_(
                 model.parameters(), config.max_gradient_norm, error_if_nonfinite=True
             )

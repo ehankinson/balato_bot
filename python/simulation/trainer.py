@@ -27,6 +27,11 @@ from simulation.training_logging import (
 
 def train(config, *, progress_callback=None):
     run_started = perf_counter()
+    if config.prefetch_ppo:
+        print(
+            f"PPO prefetch | CPU preparation: 1 chunk ahead per specialist | Learner: {config.device}",
+            flush=True,
+        )
     if config.centralized_inference:
         print(
             f"Shared inference | Device: {config.device} | "

@@ -65,7 +65,11 @@ def test_benchmark_exercises_parallel_specialists_without_changing_workload():
         "model_config": ModelConfig(width=8, heads=2, depth=1),
     }
     sequential = run_benchmark(**options)
-    parallel = run_benchmark(**options, parallel_ppo=True, cache_ppo_inputs=True)
+    parallel = run_benchmark(
+        **options, parallel_ppo=True, cache_ppo_inputs=True, prefetch_ppo=True
+    )
+    assert not sequential["workload"]["prefetch_ppo"]
+    assert parallel["workload"]["prefetch_ppo"]
     assert not sequential["workload"]["cache_ppo_inputs"]
     assert parallel["workload"]["cache_ppo_inputs"]
     assert parallel["workload"]["parallel_ppo"] is True

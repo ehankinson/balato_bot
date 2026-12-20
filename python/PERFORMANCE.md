@@ -1,5 +1,77 @@
 # Training performance
 
+## PPO prefetch
+
+With `BALATRO_PREFETCH_PPO=true`, each active specialist has one CPU thread
+preparing its next attention chunk. The trainer still finishes all rollouts
+with one snapshot of the model before computing shared advantages. A chunk
+is the part of a minibatch that fits the attention budget.
+
+```mermaid
+sequenceDiagram
+    participant R as CPU game workers
+    participant P as CPU preparation
+    participant L as Learner
+    R->>P: Completed games and saved decisions
+    P->>L: First chunk
+    par Next inputs
+        P->>P: Prepare chunk 2
+    and Current update
+        L->>L: Transfer and train chunk 1
+    end
+    P->>L: Second chunk
+    L->>L: Train through the last minibatch
+    L->>R: Updated weights for the next iteration
+```
+
+The worker prepares observation tensors, replay indices and the list of
+collections needed for attention. It can also gather from the optional PPO
+input cache. The learner owns all device transfers, conditional decoding,
+forward passes, gradient accumulation and optimizer steps. Only one future
+can be pending per specialist. Each minibatch still gets one optimizer
+step even when split. The trainer waits for preparation to finish before
+checkpointing or starting another iteration, including after interruption.
+
+For a GPU learner with CPU rollouts, use multiple rollout workers, leave
+`BALATRO_CENTRALIZED_INFERENCE=false`, set `BALATRO_PARALLEL_PPO=false` and
+choose `BALATRO_DEVICE=mps` or `cuda`. The local Mac profile keeps the
+faster concurrent CPU learner. The trainer prints the learner device at
+startup when prefetch is enabled.
+
+To compare on a frozen CPU rollout without writing training checkpoints,
+run this command from `python/` with and without `--prefetch-ppo`. Replace
+`mps` with `cuda` for the RTX 4070. Use `--device cpu --parallel-ppo --threads 6`
+for the local CPU comparison. Use the same rollout settings and compare
+the reported warm medians. The benchmark creates fresh Adam optimizers.
+
+```sh
+uv run --no-sync -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device mps --threads 1 --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --repeats 4 --prefetch-ppo
+```
+
+### M5 Pro comparison
+
+An isolated experiment collected 32 full Ante 4 games once on CPU with
+the paired checkpoint at 27,700. Each repeat restored the model, Adam state
+and shuffle seed, replayed 4,324 decisions for two epochs and completed 36
+optimizer steps with minibatches of 256. Device synchronization surrounded
+each timed PPO call. These are PPO times only. They exclude gameplay,
+replay export, evaluation and hand rehearsal.
+
+| Learner | Sequential preparation | Prefetch |
+|---|---:|---:|
+| CPU, six threads and parallel specialists | 2.51 s | 2.52 s |
+| Metal, one CPU thread and serial specialists | 8.14 s | 7.97 s |
+
+Each cell is the median of three interleaved trials after one warmup per
+device. The initial Metal pass took 47.52 seconds. Warm Metal times ranged
+from 7.83 to 8.23 seconds without prefetch and 7.66 to 9.83 seconds with
+prefetch. The ranges overlap. This sample shows no clear speedup, and CUDA
+has not been measured.
+
+A separate Metal trial kept prefetch enabled and compared ordinary input
+transfers with nonblocking transfer requests. Warm medians were 7.68 and
+7.50 seconds with overlapping ranges. The trainer retains ordinary transfers.
+
 ## Final attention layer during PPO
 
 PPO replays saved actions. A minibatch that only needs the action kind and

@@ -66,6 +66,10 @@ boss effects. It stops before the Ante 4 boss shop. Settings are:
   controls its gradient contribution without rescaling rewards, returns,
   advantages, or the reported raw value loss. The main run retains this default;
   isolated experiments can override it without editing the PPO implementation.
+- `BALATRO_PREFETCH_PPO=false` keeps CPU preparation on the learner thread.
+  Enable [PPO prefetch](PERFORMANCE.md#ppo-prefetch) to prepare the next
+  chunk on a CPU worker while the current one trains. GPU learners require
+  `BALATRO_PARALLEL_PPO=false`.
 - `BALATRO_CACHE_PPO_INPUTS=false` keeps preparation per minibatch. Setting
   it to `true` reuses CPU feature tables across epochs at higher memory cost.
   See [Mac measurements](PERFORMANCE.md#ppo-input-preparation).

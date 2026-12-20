@@ -36,6 +36,7 @@ def run_benchmark(
     ppo_epochs=2,
     parallel_ppo=False,
     cache_ppo_inputs=False,
+    prefetch_ppo=False,
     minibatch_size=64,
     model_config=None,
     checkpoint=None,
@@ -113,6 +114,7 @@ def run_benchmark(
         ppo_epochs=ppo_epochs,
         parallel_ppo=parallel_ppo,
         cache_ppo_inputs=cache_ppo_inputs,
+        prefetch_ppo=prefetch_ppo,
         minibatch_size=minibatch_size,
         horizon=horizon,
         seed=seed,
@@ -180,6 +182,7 @@ def run_benchmark(
             "ppo_epochs": ppo_epochs,
             "parallel_ppo": parallel_ppo,
             "cache_ppo_inputs": cache_ppo_inputs,
+            "prefetch_ppo": prefetch_ppo,
             "minibatch_size": minibatch_size,
         },
     }
@@ -221,6 +224,7 @@ def main():
     parser.add_argument("--ppo-epochs", type=int, default=2)
     parser.add_argument("--parallel-ppo", action="store_true")
     parser.add_argument("--cache-ppo-inputs", action="store_true")
+    parser.add_argument("--prefetch-ppo", action="store_true")
     parser.add_argument("--minibatch-size", type=int, default=64)
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
@@ -245,6 +249,7 @@ def main():
             ppo_epochs=args.ppo_epochs,
             parallel_ppo=args.parallel_ppo,
             cache_ppo_inputs=args.cache_ppo_inputs,
+            prefetch_ppo=args.prefetch_ppo,
             minibatch_size=args.minibatch_size,
             model_config=ModelConfig(args.width, args.heads, args.depth),
             checkpoint=args.checkpoint,
