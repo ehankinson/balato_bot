@@ -1,5 +1,104 @@
 # Training performance
 
+## Ante 4 measurements
+
+The benchmark used the paired checkpoint at iteration 27,700 on the M5 Pro
+with PyTorch 2.12, Red deck, White stake, and real boss rules. No optimizer
+updates were applied to the saved training files.
+
+| Workload | Earlier measurement | Updated measurement |
+| --- | ---: | ---: |
+| Baseline evaluation, 1,024 fixed + 256 fresh | 244.68 s | 24.83 s |
+| Full 256-game iteration, before and after hand layout caching and vectorized totals | 43.14 s | 38.98 s |
+| Training stage of that iteration, including replay export | 33.70 s | 28.95 s |
+| Median isolated PPO time, 4,324 decisions, 36 steps, three repeats | 3.27 s | 2.92 s |
+
+The evaluation comparison uses the prior serial log and a new run including
+pool startup. Both scored 416/1,024 fixed and 98/256 fresh. The iteration
+comparison is a single paired observation after compact decoding was introduced.
+Both iterations used 40,788 accepted actions, 320 optimizer steps, no rejections
+and the same 20.3% sampled win rate. Neither included scheduled rehearsal.
+Earlier production iterations ranged from 38.6 to 41.5 seconds on different
+trajectories, so the end-to-end change relative to production is uncertain.
+The 10-second target remains open.
+
+### Decision latency
+
+Each row times one batched decision on the same live games. Entries are medians
+in milliseconds after warmup, five repeats, seed 12345, six PyTorch CPU threads.
+These timings include preparation, legal action decoding and copying PPO stats
+to the host. They exclude game advancement, training, and the 18-worker CPU
+pool. Commands matched between CPU and Metal for all six snapshots.
+
+| Initial games | Completed steps | Active games | CPU | Metal |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 4 | 256 | 51.1 | 65.0 |
+| 256 | 27 | 250 | 56.8 | 94.6 |
+| 512 | 4 | 512 | 93.3 | 88.5 |
+| 512 | 27 | 507 | 110.3 | 139.4 |
+| 1,024 | 4 | 1,024 | 186.0 | 159.0 |
+| 1,024 | 27 | 998 | 202.9 | 201.2 |
+
+A separate stochastic Metal trial completed a six-step cutoff for 1,024 games
+(6,144 actions, zero rejections). The subsequent full rollout with a 4,096-step
+horizon was stopped after eight minutes without completing. Some tests ran
+concurrently during the latter part. One process sample showed Metal graph
+compilation. This does not establish how much of the runtime it accounted for.
+Use CPU for this Mac until full games show a reproducible throughput gain.
+
+Compact decoding changes the number of random draws used for inactive slots.
+Existing checkpoints load, but sampled training trajectories can differ from
+the previous branch even at the same seed.
+
+## Reproduce on the RTX 4070
+
+Use the branch's release Rust build and a CUDA-enabled PyTorch environment.
+Run from `python/` using the environment's Python executable. Copy the same
+paired checkpoint to the path below on the PC. Both benchmarks emit JSON and
+leave the source checkpoint untouched. The Mac can run the same commands with
+`mps` in place of `cuda`. CUDA has not been measured here.
+
+```sh
+python -c "import torch; print(torch.cuda.is_available())"
+python -m simulation.inference_benchmark tmp/ante2/extension_28500.best.pt --device cuda --sizes 16 64 256 512 1024 --steps 4 27 --threads 6 --repeats 5
+```
+
+Use the same seed, CPU thread count and batch size for the two PPO commands.
+Both collect the same CPU workload before timing PPO. A fresh Adam optimizer
+and the same weights and shuffle seed are used on every repeat. Compare
+`warm_median_seconds`, the transition counts and update counts. The first
+repeat is included in the raw list and excluded from the warm median.
+
+```sh
+python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cpu --parallel-ppo --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --threads 6 --repeats 3
+python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cuda --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --threads 6 --repeats 3
+```
+
+For actual sampled CUDA games, add `--rollout-device cuda` and increase both
+`--episodes` and `--rollout-batch-size` to 256, then 512 or 1024 if memory allows.
+The benchmark retains full trajectories for PPO. Compare decisions per second,
+cutoffs and win rates as well as elapsed time. Different sampling devices and
+batch shapes can change trajectories. Repeat PPO trials with minibatches 512
+and 1024 separately. Larger minibatches change the number of optimizer steps.
+
+### Trainer settings
+
+- One rollout worker keeps a single Rust game batch and both specialists in
+  the trainer process. Set `BALATRO_DEVICE=cuda`, `BALATRO_ROLLOUT_WORKERS=1`
+  and `BALATRO_PARALLEL_PPO=false` for centralized CUDA inference and learning.
+  Choose `BALATRO_ROLLOUT_BATCH_SIZE` no larger than the game count. The two
+  policies process only their active slots in memory-bounded chunks.
+- Multiple workers keep inference and evaluation on CPU. With `BALATRO_DEVICE=cuda`
+  and `BALATRO_PARALLEL_PPO=false`, PPO and rehearsal can still use the GPU.
+  The Mac profile retains 18 CPU workers, batch size 16 and concurrent CPU PPO.
+- Use isolated output and log paths for experiments. Changing
+  `BALATRO_EPISODES_PER_UPDATE` changes the training seed schedule. For 1,024
+  games on this curriculum choose a disjoint seed range, for example
+  `BALATRO_SEED=100000000`, to avoid the fixed evaluation range. The decision
+  benchmark needs no training configuration changes.
+
+## Earlier Ante 2 measurements
+
 Measured on the local 18-core Apple Silicon Mac (6 performance cores,
 12 efficiency cores, 64 GiB memory), using PyTorch 2.12 and a frozen paired
 Ante 2 checkpoint. Reports and scripts are in ignored `tmp/speed_audit/`.

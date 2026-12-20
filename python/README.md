@@ -12,6 +12,19 @@ They share the visible game state and team objective, with no shared weights.
 The phase router chooses who acts; a pack follows its recorded return phase.
 There is no learned coordinator or separate inference-time hand scorer.
 
+The batched decoder requires the Rust extension from this branch. From
+`python/`, rebuild after switching branches. Use a Python environment with the
+appropriate PyTorch build for your device.
+
+```sh
+uv run --no-sync maturin develop --release --manifest-path ../balatro_engine/Cargo.toml --uv
+```
+
+See [performance measurements and CUDA benchmarks](PERFORMANCE.md) for the
+RTX 4070 commands. Checkpoints and local `.env` files stay outside Git. The
+checked-in `.env.example` starts a fresh Ante 1 run. The local Ante 4 profile
+described below needs the existing paired checkpoint.
+
 From `python/`, start the configured Ante 4 run with:
 
 ```sh
@@ -43,6 +56,8 @@ boss effects. It stops before the Ante 4 boss shop. Settings are:
 - Two PPO epochs, minibatch size 256 per specialist.
 - At baseline and every 100 iterations, evaluate deterministic actions separately on
   1,024 fixed games starting at seed 20260728 and 256 fresh random games.
+  CPU evaluation reuses the rollout workers. Each worker returns compact results
+  in seed order and supplies boss replays only while the holdout needs entries.
   Only fixed games determine best checkpoints, early stopping and rehearsal holdouts.
   Fresh games use a local sampler seeded by the fixed seed plus the iteration,
   drawing distinct seeds from the upper half of the unsigned 64-bit range.
