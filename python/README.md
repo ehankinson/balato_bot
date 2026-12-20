@@ -66,6 +66,9 @@ boss effects. It stops before the Ante 4 boss shop. Settings are:
   controls its gradient contribution without rescaling rewards, returns,
   advantages, or the reported raw value loss. The main run retains this default;
   isolated experiments can override it without editing the PPO implementation.
+- `BALATRO_CACHE_PPO_INPUTS=false` keeps preparation per minibatch. Setting
+  it to `true` reuses CPU feature tables across epochs at higher memory cost.
+  See [Mac measurements](PERFORMANCE.md#ppo-input-preparation).
 - Two PPO epochs, minibatch size 256 per specialist. With four times as many
   games, expect about four times as many optimizer steps per iteration at the
   same average game length. Evaluation and rehearsal intervals still count

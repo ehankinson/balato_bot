@@ -1,5 +1,63 @@
 # Training performance
 
+## PPO input preparation
+
+With the cache enabled, each specialist uses flat CPU tables for the observations it owns. With two
+or more epochs, it builds the tables once per update in blocks of 1,024
+decisions. Blocks keep repeated field scans local. They do not determine
+the order of training examples or the number of optimizer steps.
+
+```mermaid
+flowchart TD
+    R[Completed games] --> G[Shared returns and advantages]
+    G --> S[Shop observations]
+    G --> B[Blind observations]
+    S --> SC[Shop input cache]
+    B --> BC[Blind input cache]
+    SC --> M[Select shuffled rows for each specialist]
+    BC --> M
+    M --> P[Pad the current chunk and remap Joker slots]
+    P --> F[Compute fresh embeddings, attention and action probabilities]
+    F --> L[Compute losses and backpropagate]
+    L --> U[One optimizer step per minibatch]
+    U -->|More batches or epochs| M
+    U -->|Both specialists finished| D[Release cached inputs]
+```
+
+Only fixed data is reusable. This includes visible values, category IDs,
+rank and suit counts, collection lengths and local Joker links. The policy
+recomputes all learned representations and predictions at the current weights.
+Single-epoch updates prepare individual chunks directly. The cache is absent
+from checkpoints and does not change the rollout seed schedule.
+
+Set `BALATRO_CACHE_PPO_INPUTS=true` to enable caching for training. It is
+off by default. To benchmark, run the same command with and without
+`--cache-ppo-inputs`. The training benchmark times feature preparation inside
+each repeat and restores the initial weights before each timed update.
+
+```sh
+python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cpu --parallel-ppo --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --threads 6 --repeats 3 --cache-ppo-inputs
+```
+
+### Mac comparison at 1,024 games
+
+Each trial started from iteration 27,700 with the same 18 workers, six CPU
+threads and two epochs. All three produced 161,056 accepted actions, zero
+rejections, identical exported boss replays and 1,260 optimizer steps.
+The timed iterations excluded evaluation and scheduled hand rehearsal.
+
+| Trial | PPO and replay export | Total | Peak main-process RSS |
+|---|---:|---:|---:|
+| Before this change | 114.03 s | 131.51 s | 3.25 GB |
+| Prototype with one scan per field over the entire specialist | 125.34 s | 143.36 s | 5.54 GB |
+| Cache built in blocks | 113.89 s | 131.76 s | 5.88 GB |
+
+These single runs show no clear overall speedup. Short tests overlapped
+part of the baseline. In separate preparation-only measurements the two
+specialists took a combined 10.55–11.80 seconds scanning whole tables
+and 5.46 seconds in blocks. Reuse trades additional memory and row gathering
+for fewer conversions. Measure the full workload before enabling it.
+
 ## Mac training with 1,024 games
 
 The local profile runs 18 CPU worker processes. Each collects 56 or 57 games

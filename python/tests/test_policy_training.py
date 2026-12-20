@@ -1,4 +1,3 @@
-from conftest import paired_fixture
 import itertools
 from copy import deepcopy
 from types import SimpleNamespace
@@ -6,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from conftest import paired_fixture
 
 import balatro_engine as engine
 from simulation.encoder import (
@@ -478,7 +478,8 @@ def test_chunk_bounds_leave_a_single_oversized_observation_for_prepare_to_reject
         policy.prepare(observations[:1])
 
 
-def test_chunked_ppo_update_matches_the_unchunked_update():
+@pytest.mark.parametrize("cached", [False, True])
+def test_chunked_ppo_update_matches_the_unchunked_update(cached):
     from simulation.rollout import collect_runs
 
     base = model()
@@ -493,7 +494,10 @@ def test_chunked_ppo_update_matches_the_unchunked_update():
     observations = [t.observation for e in episodes for t in e.transitions]
     cells = padded_tokens(observations) ** 2 * 3
     config = TrainingConfig(
-        ppo_epochs=2, minibatch_size=len(observations), learning_rate=0.1
+        ppo_epochs=2,
+        minibatch_size=len(observations),
+        learning_rate=0.1,
+        cache_ppo_inputs=cached,
     )
 
     def update(limits):
@@ -517,3 +521,114 @@ def test_chunked_ppo_update_matches_the_unchunked_update():
     assert actual.entropy == pytest.approx(expected.entropy, abs=1e-5)
     for left, right in zip(unchunked.parameters(), chunked.parameters(), strict=True):
         torch.testing.assert_close(left, right, atol=1e-5, rtol=1e-4)
+
+
+def test_shuffled_inputs_rebase_joker_links_and_preserve_gradients():
+    torch.manual_seed(91)
+    policy = GamePolicy(ModelConfig(16, 2, 1, use_hand_head=True))
+    reference = deepcopy(policy)
+    first = with_jokers(observation(5))
+    first.update(
+        {
+            "joker_values.cat": np.array([[0, 1, 8], [0, 0, 9]], dtype=np.int32),
+            "joker_values.num": np.array([[3.0], [2.0]], dtype=np.float32),
+            "joker_values.flags": np.empty((2, 0), dtype=np.bool_),
+            "joker_values.present": np.ones(2, dtype=np.bool_),
+            "joker_values.visible": np.ones((2, 4), dtype=np.bool_),
+        }
+    )
+    observations = [first, engine.new(12).observe(), with_jokers(observation(8), 1)]
+    inputs = policy.prepare_inputs(observations)
+    for order in ([2, 0, 1, 0], [1], [1, 0]):
+        expected = reference([observations[i] for i in order])
+        batch = inputs.batch(policy.limits, torch.tensor(order))
+        actual = policy.forward_batch(batch)
+        assert actual.lengths == expected.lengths
+        for field in ("rows", "hand_counts", "action_logits", "value"):
+            torch.testing.assert_close(
+                getattr(actual, field), getattr(expected, field), rtol=0, atol=0
+            )
+        for result in (expected, actual):
+            (result.value.sum() + result.action_logits.square().mean()).backward()
+    for a, b in zip(policy.parameters(), reference.parameters(), strict=True):
+        torch.testing.assert_close(a.grad, b.grad, rtol=0, atol=0)
+
+
+def test_cached_ppo_matches_two_single_epochs_with_partial_minibatches(monkeypatch):
+    from simulation.rollout import collect_runs
+
+    base = model()
+    episodes = collect_runs(
+        paired_fixture(base),
+        [3, 7, 19],
+        [engine.Deck.Red] * 3,
+        [engine.Stake.White] * 3,
+        horizon=5,
+        batch_size=3,
+        stochastic=False,
+    )
+    config = TrainingConfig(ppo_epochs=2, minibatch_size=4, cache_ppo_inputs=True)
+    data = compute_gae(episodes, config.gamma, config.gae_lambda)
+    orders = [torch.randperm(len(data[0])) for _ in range(2)]
+    reference = deepcopy(base)
+    cached = torch.optim.Adam(base.parameters(), lr=1e-4)
+    direct = torch.optim.Adam(reference.parameters(), lr=1e-4)
+    prepared = []
+    prepare_inputs = base.prepare_inputs
+
+    def record_preparation(observations):
+        prepared.append(len(observations))
+        return prepare_inputs(observations)
+
+    monkeypatch.setattr(base, "prepare_inputs", record_preparation)
+    actual = update_specialist(base, cached, *data, config, orders)
+    assert prepared == [len(data[0])]
+    expected = [
+        update_specialist(reference, direct, *data, config, [order]) for order in orders
+    ]
+    assert actual.update_count == sum(m.update_count for m in expected)
+    for field in ("policy_loss", "value_loss", "entropy"):
+        assert getattr(actual, field) == pytest.approx(
+            sum(getattr(m, field) for m in expected) / 2
+        )
+    torch.testing.assert_close(
+        base.state_dict(), reference.state_dict(), rtol=0, atol=0
+    )
+    torch.testing.assert_close(cached.state_dict(), direct.state_dict(), rtol=0, atol=0)
+
+
+def test_cached_tables_only_pad_selected_games_and_enforce_attention_limit():
+    observations = [observation(n) for n in (8, 2, 5)]
+    limits = ResourceLimits(max_batch_attention_cells=padded_tokens(observations) ** 2)
+    policy = GamePolicy(ModelConfig(16, 2, 1), limits)
+    inputs = policy.prepare_inputs(observations)
+    single = inputs.batch(limits, torch.tensor([1]))
+    assert single.positions["hand"].shape == (1, 2)
+    with pytest.raises(UnsupportedObservation, match="padded attention batch"):
+        inputs.batch(limits, torch.tensor([0, 1]))
+
+
+def test_cached_inputs_keep_order_across_blocks_and_validate_tail():
+    first = observation(3)
+    second = with_jokers(observation(6))
+    last = engine.new(25).observe()
+    observations = [first] * 1023 + [second, last]
+    policy = model()
+    inputs = policy.prepare_inputs(observations)
+    indices = torch.tensor([1024, 1022, 1023])
+    actual = policy.forward_batch(inputs.batch(policy.limits, indices))
+    expected = policy([last, first, second])
+    assert actual.lengths == expected.lengths
+    torch.testing.assert_close(actual.rows, expected.rows, rtol=0, atol=0)
+    torch.testing.assert_close(actual.value, expected.value, rtol=0, atol=0)
+    last["run.num"] = last["run.num"].astype(np.float64)
+    with pytest.raises(UnsupportedObservation, match="run.num"):
+        policy.prepare_inputs(observations)
+
+
+def test_ppo_cache_configuration(monkeypatch):
+    assert not TrainingConfig().cache_ppo_inputs
+    monkeypatch.setenv("BALATRO_CACHE_PPO_INPUTS", "true")
+    assert TrainingConfig.from_env().cache_ppo_inputs
+    with pytest.raises(ValueError, match="cache_ppo_inputs"):
+        TrainingConfig(cache_ppo_inputs=1)

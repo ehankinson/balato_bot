@@ -17,6 +17,7 @@ class TrainingConfig:
     centralized_inference: bool = False
     ppo_epochs: int = 4
     parallel_ppo: bool = False
+    cache_ppo_inputs: bool = False
     minibatch_size: int = 16
     horizon: int = 4096
     stop_after_ante: int = 1
@@ -74,6 +75,8 @@ class TrainingConfig:
             raise ValueError("hand_rehearsal_learning_rate must be finite and positive")
         if type(self.centralized_inference) is not bool:
             raise ValueError("centralized_inference must be a boolean")
+        if type(self.cache_ppo_inputs) is not bool:
+            raise ValueError("cache_ppo_inputs must be a boolean")
         if type(self.parallel_ppo) is not bool:
             raise ValueError("parallel_ppo must be a boolean")
         if self.parallel_ppo and self.device != "cpu":

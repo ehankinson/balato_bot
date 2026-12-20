@@ -1,10 +1,10 @@
-from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import torch
 
-from simulation.decoder import evaluate_actions
 from simulation.agent import ROLES, decision_owner
+from simulation.decoder import evaluate_actions
 
 
 @dataclass(frozen=True)
@@ -105,20 +105,35 @@ def update_specialist(
     totals = torch.zeros(3)
     updates = 0
     model.train()
+    # Cache only within this update. A single epoch has no reuse.
+    inputs = (
+        model.prepare_inputs([step.observation for step in transitions])
+        if config.cache_ppo_inputs and len(epoch_orders) > 1
+        else None
+    )
     for permutation in epoch_orders:
         for indices in permutation.split(config.minibatch_size):
-            selected = [transitions[index] for index in indices.tolist()]
-            observations = [transition.observation for transition in selected]
+            slots = indices.tolist()
+            selected = [transitions[index] for index in slots]
+            if inputs is None:
+                observations = [transition.observation for transition in selected]
+                bounds = model.chunk_bounds(observations)
+            else:
+                bounds = model.chunk_lengths([inputs.lengths[i] for i in slots])
             idx = indices.to(device)
             # Chunks keep each padded attention batch within the resource limits.
             # Each chunk's mean is weighted by its share, so the sum equals the
             # full-minibatch mean and one optimizer step covers the whole minibatch.
             optimizer.zero_grad(set_to_none=True)
             minibatch = torch.zeros(3)
-            for start, stop in model.chunk_bounds(observations):
+            for start, stop in bounds:
                 weight = (stop - start) / len(selected)
                 chunk_idx = idx[start:stop]
-                output = model(observations[start:stop])
+                if inputs is None:
+                    output = model(observations[start:stop])
+                else:
+                    batch = inputs.batch(model.limits, indices[start:stop])
+                    output = model.forward_batch(batch.to(device))
                 logs, entropy = evaluate_actions(
                     model,
                     output,

@@ -4,7 +4,7 @@ Current-ante blind previews remain present during all active phases; their flags
 only mark offers as selectable/skippable at the blind-selection boundary.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 import torch
@@ -162,8 +162,31 @@ FIXED_FIELDS = {
 
 
 def tensor_observations(observations, limits=None):
-    """Batch CPU snapshots once. Table rows concatenate in game order, one row per context."""
+    """Batch flat tables in game order, one row per context."""
     limits = limits if limits is not None else ResourceLimits()
+    # Each field scans the same snapshot dictionaries. Keep the working set
+    # small during PPO preparation, then join tables without adding padding.
+    block_size = 1024
+    if len(observations) <= block_size:
+        return _tensor_block(observations, limits)
+    blocks, lengths = [], []
+    for start in range(0, len(observations), block_size):
+        tables, sizes = _tensor_block(observations[start : start + block_size], limits)
+        blocks.append(tables)
+        lengths.extend(sizes)
+    result = {}
+    for name in (*TABLES, *CONTEXT):
+        rows = [block.pop(name) for block in blocks]
+        result[name] = Rows(
+            *(
+                torch.cat([getattr(row, field.name) for row in rows])
+                for field in fields(Rows)
+            )
+        )
+    return result, lengths
+
+
+def _tensor_block(observations, limits):
     for observation in observations:
         validate_observation(observation, limits)
     games = len(observations)

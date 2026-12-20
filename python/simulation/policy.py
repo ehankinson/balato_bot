@@ -86,6 +86,11 @@ class Features:
     ids: torch.Tensor
     values: torch.Tensor
 
+    def select(self, rows):
+        return Features(
+            self.ids.index_select(0, rows), self.values.index_select(0, rows)
+        )
+
     def to(self, device):
         return Features(self.ids.to(device), self.values.to(device))
 
@@ -116,6 +121,88 @@ class PreparedBatch:
                 for name, (rows, slots) in self.links.items()
             },
             self.hand_counts.to(device) if self.hand_counts is not None else None,
+        )
+
+
+JOKER_PARENTS = ("jokers", "shop_items", "pack_options")
+
+
+@dataclass
+class PolicyInputs:
+    """Unpadded snapshot tables. Only the selected batch goes to the learner device."""
+
+    features: dict[str, Features]
+    present: dict[str, torch.Tensor]
+    lengths: list[dict[str, int]]
+    sizes: dict[str, torch.Tensor]
+    starts: dict[str, torch.Tensor]
+    joker_features: Features
+    joker_suits: torch.Tensor
+    joker_hands: torch.Tensor
+    joker_parents: torch.Tensor
+    joker_slots: torch.Tensor
+    hand_counts: torch.Tensor | None
+
+    def batch(self, limits, indices=None):
+        if indices is None:
+            lengths, sizes, starts = self.lengths, self.sizes, self.starts
+        else:
+            lengths = [self.lengths[i] for i in indices.tolist()]
+            sizes = {
+                name: size.index_select(0, indices) for name, size in self.sizes.items()
+            }
+            starts = {name: size.cumsum(0) - size for name, size in sizes.items()}
+        games = len(lengths)
+        maxima = {name: int(size.max()) for name, size in sizes.items()}
+        tokens = sum(maxima[name] for name in self.features)
+        if (
+            tokens > limits.max_tokens
+            or games * tokens * tokens > limits.max_batch_attention_cells
+        ):
+            raise UnsupportedObservation(
+                "padded attention batch exceeds resource limits; reduce batch size"
+            )
+        features, positions, present = {}, {}, {}
+        counts = self.hand_counts
+        for name, table in self.features.items():
+            columns = torch.arange(maxima[name])
+            valid = columns < sizes[name][:, None]
+            flags = self.present[name]
+            if indices is not None:
+                if name in CONTEXT:
+                    rows = indices
+                else:
+                    offsets = self.starts[name].index_select(0, indices)
+                    rows = (offsets[:, None] + columns)[valid]
+                table = table.select(rows)
+                flags = flags.index_select(0, rows)
+                if name == "hand" and counts is not None:
+                    counts = counts.index_select(0, rows)
+            features[name] = table
+            positions[name] = torch.where(valid, columns + starts[name][:, None], 0)
+            present[name] = torch.zeros_like(valid)
+            present[name][valid] = flags
+        if counts is not None:
+            counts = counts[positions["hand"]] * present["hand"][:, :, None]
+
+        # Tooltip slots are local to their game. Rebase them in shuffled order.
+        owners = torch.repeat_interleave(torch.arange(games), sizes["joker_values"])
+        values, suits, hands = self.joker_features, self.joker_suits, self.joker_hands
+        parents, slots = self.joker_parents, self.joker_slots
+        if indices is not None:
+            offsets = self.starts["joker_values"].index_select(0, indices)
+            rows = (
+                torch.arange(len(owners)) + (offsets - starts["joker_values"])[owners]
+            )
+            values = values.select(rows)
+            suits, hands = suits[rows], hands[rows]
+            parents, slots = parents[rows], slots[rows]
+        links = {}
+        for parent, name in enumerate(JOKER_PARENTS):
+            rows = torch.nonzero(parents == parent).flatten()
+            links[name] = (rows, slots[rows] + starts[name][owners[rows]])
+        return PreparedBatch(
+            features, positions, present, lengths, values, suits, hands, links, counts
         )
 
 
@@ -267,35 +354,19 @@ class GamePolicy(nn.Module):
         return self.choose(game.observe(), legal_hand_targets(game))
 
     def prepare(self, observations):
+        return self.prepare_inputs(observations).batch(self.limits)
+
+    def prepare_inputs(self, observations):
+        """Build flat CPU features independent of weights and minibatch padding."""
         if not observations:
             raise ValueError("a policy batch must contain observations")
         adapted, lengths = tensor_observations(observations, self.limits)
-        games = len(observations)
-        maxima = {
-            name: max(length[name] for length in lengths) for name in self.encoders
-        }
-        tokens = sum(maxima.values())
-        if (
-            tokens > self.limits.max_tokens
-            or games * tokens * tokens > self.limits.max_batch_attention_cells
-        ):
-            raise UnsupportedObservation(
-                "padded attention batch exceeds resource limits; reduce batch size"
-            )
-        features, positions, present, sizes, starts = {}, {}, {}, {}, {}
-        for name in self.encoders:
+        features, present, sizes = {}, {}, {}
+        for name, encoder in self.encoders.items():
+            rows = adapted.pop(name)
+            features[name] = encoder.prepare(rows)
+            present[name] = rows.present
             sizes[name] = torch.tensor([length[name] for length in lengths])
-            starts[name] = torch.cumsum(sizes[name], 0) - sizes[name]
-            columns = torch.arange(maxima[name])
-            valid = columns < sizes[name][:, None]
-            features[name] = self.encoders[name].prepare(adapted[name])
-            positions[name] = torch.where(
-                valid,
-                columns + starts[name][:, None],
-                torch.zeros((), dtype=torch.long),
-            )
-            present[name] = torch.zeros((games, maxima[name]), dtype=torch.bool)
-            present[name][valid] = adapted[name].present
         # Concatenate sparse tooltip rows, but attach to their true parent/slot.
         cats, vals, vis, exists = (
             torch.from_numpy(
@@ -309,22 +380,18 @@ class GamePolicy(nn.Module):
             for field in ("cat", "num", "visible", "present")
         )
         cats = cats.long()
+        sizes["joker_values"] = torch.tensor(
+            [len(obs["joker_values.present"]) for obs in observations]
+        )
         owners = torch.repeat_interleave(
-            torch.arange(games),
-            torch.tensor(
-                [
-                    len(observation["joker_values.present"])
-                    for observation in observations
-                ]
-            ),
+            torch.arange(len(observations)), sizes["joker_values"]
         )
         active = exists & vis[:, :3].all(-1)
         if (exists & ~active).any():
             raise UnsupportedObservation("Joker value lacks visible parent/key")
         if ((cats[active, 0] < 0) | (cats[active, 0] > 2)).any():
             raise UnsupportedObservation("invalid Joker parent collection")
-        links = {}
-        for parent, name in enumerate(("jokers", "shop_items", "pack_options")):
+        for parent, name in enumerate(JOKER_PARENTS):
             indices = torch.nonzero(active & (cats[:, 0] == parent)).flatten()
             slots = cats[indices, 1]
             game = owners[indices]
@@ -332,7 +399,6 @@ class GamePolicy(nn.Module):
                 raise UnsupportedObservation(
                     "Joker value references missing parent slot"
                 )
-            links[name] = (indices, slots + starts[name][game])
         keys = cats[:, 2]
         numerical = torch.where(vis[:, 3:4] & exists[:, None], vals, 0.0)
         categorical = exists & vis[:, 3] & ((keys == 8) | (keys == 9) | (keys == 10))
@@ -367,7 +433,7 @@ class GamePolicy(nn.Module):
             if ((raw[selected] < 0) | (raw[selected] > maximum)).any():
                 raise UnsupportedObservation("invalid Joker tooltip category")
             category_ids.append(torch.where(selected, raw + 1, 0))
-        hand_counts = None
+        counts = None
         if self.hand_head is not None:
             identities = features["hand"].ids[:, :2]
             visible = identities > 0
@@ -379,16 +445,17 @@ class GamePolicy(nn.Module):
                 ),
                 -1,
             ).float()
-            hand_counts = counts[positions["hand"]] * present["hand"][:, :, None]
-        return PreparedBatch(
+        return PolicyInputs(
             features,
-            positions,
             present,
             lengths,
+            sizes,
+            {name: size.cumsum(0) - size for name, size in sizes.items()},
             self.joker_value_encoder.prepare(value_rows),
             *category_ids,
-            links,
-            hand_counts,
+            torch.where(active, cats[:, 0], -1),
+            cats[:, 1],
+            counts,
         )
 
     def chunk_bounds(self, observations):
@@ -397,9 +464,17 @@ class GamePolicy(nn.Module):
         Mirrors the padding and budget checks in ``prepare``. An observation that
         cannot fit alone is left in its own span so ``prepare`` reports it.
         """
+        return self.chunk_lengths(
+            [
+                {name: len(obs[f"{name}.present"]) for name in TABLES}
+                for obs in observations
+            ]
+        )
+
+    def chunk_lengths(self, lengths):
+        """Use the same attention budget for raw and cached observations."""
         bounds, start, peak = [], 0, {name: 0 for name in TABLES}
-        for stop, observation in enumerate(observations):
-            sizes = {name: len(observation[f"{name}.present"]) for name in TABLES}
+        for stop, sizes in enumerate(lengths):
             candidate = {name: max(peak[name], sizes[name]) for name in TABLES}
             tokens = len(CONTEXT) + sum(candidate.values())
             games = stop - start + 1
@@ -412,7 +487,7 @@ class GamePolicy(nn.Module):
                 start, peak = stop, sizes
             else:
                 peak = candidate
-        bounds.append((start, len(observations)))
+        bounds.append((start, len(lengths)))
         return bounds
 
     def forward_batch(self, batch):
