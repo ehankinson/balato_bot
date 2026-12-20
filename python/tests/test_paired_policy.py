@@ -1,5 +1,5 @@
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -90,6 +90,111 @@ def winning_episode(pair):
                         stochastic=False, small_blind_only=False, rewards=replace(ANTE2_REWARDS, ante1_completion=None))[0]
 
 
+def test_value_loss_weight_changes_critic_gradients_without_rescaling_actor_or_metrics():
+    base = PairedPolicy(ModelConfig(16, 2, 1))
+    episodes = collect_runs(
+        base, [193, 7, 9, 11], [engine.Deck.Red] * 4,
+        [engine.Stake.White] * 4, 6, 4, stochastic=False,
+    )
+    config = TrainingConfig(
+        ppo_epochs=1, minibatch_size=1000, learning_rate=1e-3,
+        max_gradient_norm=1e9, entropy_coefficient=0,
+    )
+    trained, metrics = {}, {}
+    for coefficient in (0.0, 0.05, 0.5):
+        pair = deepcopy(base)
+        optimizers = {
+            role: torch.optim.SGD(policy.parameters(), lr=config.learning_rate)
+            for role, policy in pair.policies.items()
+        }
+        torch.manual_seed(123)
+        metrics[coefficient] = update_policy(
+            pair, optimizers, episodes,
+            replace(config, value_loss_coefficient=coefficient),
+        )
+        trained[coefficient] = pair
+    assert metrics[0.0].shop_update_count and metrics[0.0].blind_update_count
+    assert metrics[0.0].value_loss > 0
+    assert asdict(metrics[0.0]) == pytest.approx(asdict(metrics[0.5]))
+    for role in ("shop", "blind"):
+        initial = base.policies[role]
+        zero, small, normal = (trained[c].policies[role] for c in (0.0, 0.05, 0.5))
+        torch.testing.assert_close(zero.value_head.weight, initial.value_head.weight)
+        assert not torch.equal(normal.value_head.weight, initial.value_head.weight)
+        torch.testing.assert_close(
+            small.value_head.weight - initial.value_head.weight,
+            0.1 * (normal.value_head.weight - initial.value_head.weight),
+            atol=1e-7, rtol=1e-4,
+        )
+        torch.testing.assert_close(zero.action_head.weight, normal.action_head.weight)
+        assert not torch.equal(zero.action_head.weight, initial.action_head.weight)
+        torch.testing.assert_close(
+            small.norm.weight - zero.norm.weight,
+            0.1 * (normal.norm.weight - zero.norm.weight),
+            atol=1e-7, rtol=1e-4,
+        )
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_parallel_updates_match_weights_optimizer_state_metrics_and_rng(hand):
+    base = agent(hand)
+    episodes = collect_runs(
+        base, [193, 7, 9, 11], [engine.Deck.Red] * 4,
+        [engine.Stake.White] * 4, 5, 4, stochastic=False,
+    )
+    results = []
+    for parallel in (False, True):
+        pair = deepcopy(base)
+        optimizers = policy_optimizers(pair, 1e-4)
+        config = TrainingConfig(ppo_epochs=2, minibatch_size=3, parallel_ppo=parallel)
+        history = []
+        for step in range(2):
+            torch.manual_seed(345 + step)
+            history.append(asdict(update_policy(pair, optimizers, episodes, config)))
+        results.append((pair, optimizers, history, torch.get_rng_state()))
+    sequential, concurrent = results
+    for key, value in sequential[0].state_dict().items():
+        torch.testing.assert_close(value, concurrent[0].state_dict()[key])
+    for role in ("shop", "blind"):
+        expected = sequential[1][role].state_dict()
+        actual = concurrent[1][role].state_dict()
+        assert expected["param_groups"] == actual["param_groups"]
+        for parameter, state in expected["state"].items():
+            for key, value in state.items():
+                torch.testing.assert_close(value, actual["state"][parameter][key])
+    for expected, actual in zip(sequential[2], concurrent[2]):
+        assert actual == pytest.approx(expected)
+    torch.testing.assert_close(sequential[3], concurrent[3])
+
+
+def test_parallel_failure_waits_for_other_policy_before_returning(monkeypatch):
+    import simulation.ppo as ppo
+
+    pair = agent()
+    episodes = [winning_episode(pair)]
+    original = ppo.update_specialist
+    completed = []
+
+    def update(model, *args):
+        if model is pair.policies["shop"]:
+            raise RuntimeError("shop update failed")
+        result = original(model, *args)
+        completed.append("blind")
+        return result
+
+    monkeypatch.setattr(ppo, "update_specialist", update)
+    with pytest.raises(RuntimeError, match="shop update failed"):
+        update_policy(pair, policy_optimizers(pair, 1e-4), episodes,
+                      TrainingConfig(ppo_epochs=1, parallel_ppo=True))
+    assert completed == ["blind"]
+
+
+@pytest.mark.parametrize("options", [{"parallel_ppo": 1}, {"parallel_ppo": True, "device": "mps"}])
+def test_parallel_ppo_rejects_invalid_configuration(options):
+    with pytest.raises(ValueError, match="parallel_ppo"):
+        TrainingConfig(**options)
+
+
 def test_shared_return_crosses_shop_to_blind_and_each_policy_updates():
     pair = agent()
     episode = winning_episode(pair)
@@ -113,12 +218,14 @@ def test_shared_return_crosses_shop_to_blind_and_each_policy_updates():
         assert optimizers[role].state
 
 
-def test_shop_only_batch_does_not_update_blind_or_its_optimizer():
+@pytest.mark.parametrize("parallel", [False, True])
+def test_shop_only_batch_does_not_update_blind_or_its_optimizer(parallel):
     pair = agent(True)
     before = deepcopy(pair.policies['blind'].state_dict())
     episodes = collect_runs(pair, [0], [engine.Deck.Red], [engine.Stake.White], 1, stochastic=False)
     optimizers = policy_optimizers(pair, 1e-4)
-    metrics = update_policy(pair, optimizers, episodes, TrainingConfig(ppo_epochs=1))
+    metrics = update_policy(pair, optimizers, episodes,
+                            TrainingConfig(ppo_epochs=1, parallel_ppo=parallel))
     assert metrics.shop_update_count == 1 and metrics.blind_update_count == 0
     assert not optimizers['blind'].state
     for k, v in before.items():

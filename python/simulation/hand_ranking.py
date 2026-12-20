@@ -80,62 +80,75 @@ class HandHead(nn.Module):
             raise ValueError(
                 "encoded games and candidate lists must be nonempty and aligned"
             )
-        predictions = []
+        indices, present, owners, lengths = [], [], [], []
+        card_totals, count_totals = [], []
         for slot, selections in zip(slots, candidates):
-            cards = encoded.objects(slot, "hand")
+            length = encoded.lengths[slot]["hand"]
             if not selections:
                 raise ValueError("a question needs legal candidate selections")
-            indices = torch.zeros(
-                (len(selections), 5), dtype=torch.long, device=cards.device
-            )
-            present = cards.new_zeros((len(selections), 5))
-            for row, targets in enumerate(selections):
+            for targets in selections:
                 if (
                     not 1 <= len(targets) <= 5
                     or tuple(sorted(set(targets))) != tuple(targets)
                     or any(
-                        type(i) is not int or not 0 <= i < len(cards) for i in targets
+                        type(i) is not int or not 0 <= i < length for i in targets
                     )
                 ):
                     raise ValueError(
                         "candidates must be unique ascending legal card indices"
                     )
-                indices[row, : len(targets)] = torch.tensor(
-                    targets, device=cards.device
-                )
-                present[row, : len(targets)] = 1
-            selected = cards[indices] * present[:, :, None]
-            held = cards.sum(0)[None] - selected.sum(1)
-            counts = encoded.hand_counts[slot, : len(cards)]
-            selected_counts = (counts[indices] * present[:, :, None]).sum(1)
-            held_counts = counts.sum(0)[None] - selected_counts
-            features = torch.cat(
-                (
-                    encoded.state[slot].expand(len(selections), -1),
-                    selected.flatten(1),
-                    held,
-                    present.sum(1, keepdim=True) / 5,
-                    selected_counts,
-                    held_counts,
-                ),
-                -1,
-            )
-            output = self.head(features)
-            predictions.append(CandidatePredictions(output[:, 0], output[:, 1]))
-        return predictions
+                padding = 5 - len(targets)
+                indices.append(tuple(targets) + (0,) * padding)
+                present.append((1,) * len(targets) + (0,) * padding)
+            owners.extend([slot] * len(selections))
+            lengths.append(len(selections))
+            card_totals.append(encoded.objects(slot, "hand").sum(0))
+            count_totals.append(encoded.hand_counts[slot, :length].sum(0))
+
+        # Build indices on the host once; avoid a tensor allocation and device
+        # assignment for every candidate. Score all questions in one head call.
+        cards = encoded.rows["hand"]
+        indices = torch.tensor(indices, dtype=torch.long, device=cards.device)
+        present = cards.new_tensor(present)
+        owners = torch.tensor(owners, dtype=torch.long, device=cards.device)
+        lengths_tensor = torch.tensor(lengths, device=cards.device)
+        selected = cards[owners[:, None], indices] * present[:, :, None]
+        held = torch.repeat_interleave(
+            torch.stack(card_totals), lengths_tensor, dim=0, output_size=len(owners)
+        ) - selected.sum(1)
+        selected_counts = (
+            encoded.hand_counts[owners[:, None], indices] * present[:, :, None]
+        ).sum(1)
+        held_counts = torch.repeat_interleave(
+            torch.stack(count_totals), lengths_tensor, dim=0, output_size=len(owners)
+        ) - selected_counts
+        features = torch.cat(
+            (
+                encoded.state[owners],
+                selected.flatten(1),
+                held,
+                present.sum(1, keepdim=True) / 5,
+                selected_counts,
+                held_counts,
+            ),
+            -1,
+        )
+        return [
+            CandidatePredictions(output[:, 0], output[:, 1])
+            for output in self.head(features).split(lengths)
+        ]
 
 
-def supervised_hand_loss(prediction, scores):
-    """Every candidate teaches log-score regression; all tied maxima are correct."""
-    if not scores or len(scores) != len(prediction.logits):
+def score_prediction_loss(prediction, scores):
+    """Teach scores and their maxima, without supervising playing preferences."""
+    if not scores or len(scores) != len(prediction.log_scores):
         raise ValueError("each candidate needs a score label")
     if any(type(score) is not int or score < 0 for score in scores):
         raise ValueError("scores must be nonnegative integers")
-    labels = prediction.logits.new_tensor([math.log1p(score) for score in scores])
+    labels = prediction.log_scores.new_tensor([math.log1p(score) for score in scores])
     maximum = max(scores)
     best = torch.tensor([score == maximum for score in scores], device=labels.device)
-    ranking = torch.logsumexp(prediction.logits, 0) - torch.logsumexp(
-        prediction.logits[best], 0
+    recognition = torch.logsumexp(prediction.log_scores, 0) - torch.logsumexp(
+        prediction.log_scores[best], 0
     )
-    regression = F.smooth_l1_loss(prediction.log_scores, labels)
-    return ranking + regression, ranking, regression
+    return F.smooth_l1_loss(prediction.log_scores, labels) + recognition

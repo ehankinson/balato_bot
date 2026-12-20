@@ -11,8 +11,9 @@ from simulation.decoder import Command, pack_commands
 from simulation.env import BatchEnv, EpisodeState, GameEnv
 from simulation.policy import GamePolicy, ModelConfig
 from simulation.ppo import PPOUpdateMetrics
-from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, transition_reward
+from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, ANTE4_REWARDS, transition_reward
 from simulation.rollout import collect_runs
+from simulation.training_config import TrainingConfig
 from simulation.training_logging import write_iteration_metrics
 
 import balatro_engine as engine
@@ -140,7 +141,7 @@ def test_ante_two_objective_continues_after_first_boss_and_stops_after_second(an
 
 
 @pytest.mark.parametrize("batched", [False, True])
-def test_known_winning_straight_is_rewarded_and_missed_wins_are_penalized(batched):
+def test_known_winning_hand_is_rewarded_and_missed_wins_are_penalized(batched):
     def start():
         if batched:
             env = BatchEnv([0], boss_dataset=FIXTURE)
@@ -159,8 +160,8 @@ def test_known_winning_straight_is_rewarded_and_missed_wins_are_penalized(batche
     assert missed.accepted and missed.winning_hand_available and missed.reward == -15
     assert not missed.terminated
     _env, step = start()
-    won = step(Command(2, targets=(1, 2, 3, 5, 7)))
-    assert won.completed_blind_score == 1254 and won.completed_blind_target == 600
+    won = step(Command(2, targets=(1, 2, 3, 5)))
+    assert won.completed_blind_score == 744 and won.completed_blind_target == 600
     assert won.reward == 75 and won.terminated and won.end_reason == "win"
 
 
@@ -457,3 +458,45 @@ def test_rollout_retains_feedback_and_logs_avoidable_decisions(strong):
     assert summary["rollout/strong_hand_discards"] == int(strong)
     assert summary["rollout/missed_winning_plays"] == 0
     assert summary["rollout/average_reward"] == expected
+
+
+@pytest.mark.parametrize("ante", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("blind,points", [(0, 25), (1, 50), (2, 75)])
+def test_ante_four_reward_and_success(monkeypatch, ante, blind, points):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "ante4")
+    monkeypatch.setenv("BALATRO_STOP_AFTER_ANTE", "4")
+    config = TrainingConfig.from_env()
+    assert config.rewards == ANTE4_REWARDS
+    game = engine.new(0)
+    Command(0, source=0).apply(game)
+    before = game.observe()
+    before["run.counts"][0] = ante
+    before["blind.cat"][0] = blind
+    after = deepcopy(before)
+    after["run.counts"][1] += 1
+    after["run.cat"][0] = 2
+    if blind == 2:
+        after["run.counts"][0] += 1
+    state = EpisodeState(20, 3, config.rewards, stop_after_ante=config.stop_after_ante)
+    state.reset(before)
+    result = state.finish(after, True, None, 2, 2000, 1600)
+    assert result.reward == (points if ante == 4 else 0)
+    won = ante == 4 and blind == 2
+    assert result.terminated == won
+    assert result.end_reason == ("win" if won else None)
+    assert transition_reward(before, after, False, config.rewards) == 0
+
+
+@pytest.mark.parametrize("ante,penalty", [(0, -100), (1, -100), (2, -75), (3, -50), (4, -50)])
+def test_ante_four_death_uses_current_ante_without_shaping(ante, penalty):
+    game = engine.new(0)
+    Command(0, source=0).apply(game)
+    before = game.observe()
+    before["run.counts"][0] = ante
+    after = deepcopy(before)
+    after["run.flags"][0] = True
+    state = EpisodeState(20, 3, ANTE4_REWARDS, stop_after_ante=4)
+    state.reset(before)
+    result = state.finish(after, True, None, 2, 100, 1600, winning_hand_available=True)
+    assert result.reward == penalty
+    assert result.terminated and result.end_reason == "loss"

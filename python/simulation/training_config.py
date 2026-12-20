@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import balatro_engine as engine
 from simulation.encoder import ResourceLimits
 from simulation.policy import ModelConfig
-from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, RewardConfig
+from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, ANTE4_REWARDS, RewardConfig
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class TrainingConfig:
     rollout_batch_size: int = 16
     rollout_workers: int = 1
     ppo_epochs: int = 4
+    parallel_ppo: bool = False
     minibatch_size: int = 16
     horizon: int = 4096
     stop_after_ante: int = 1
@@ -23,8 +24,10 @@ class TrainingConfig:
     boss_dataset: str | None = None
     max_consecutive_rejections: int = 32
     learning_rate: float = 3e-4
+    hand_rehearsal_learning_rate: float | None = None
     clip_ratio: float = 0.2
     entropy_coefficient: float = 0.001
+    value_loss_coefficient: float = 0.5
     gamma: float = 1.0
     gae_lambda: float = 0.95
     max_gradient_norm: float = 0.5
@@ -42,7 +45,10 @@ class TrainingConfig:
     resume_optimizer: bool = False
     evaluation_interval: int = 10
     evaluation_episodes: int = 4
+    fresh_evaluation_episodes: int = 0
     evaluation_seed: int = 1_000_000
+    early_stop_success_rate: float = 0.0
+    early_stop_evaluations: int = 3
     tensorboard_log_dir: str = "runs/paired"
     hand_rehearsal_interval: int = 0
     hand_rehearsal_updates: int = 5
@@ -52,6 +58,23 @@ class TrainingConfig:
     hand_rehearsal_evaluation_questions: int = 256
 
     def __post_init__(self):
+        if (
+            not math.isfinite(self.early_stop_success_rate)
+            or not 0 <= self.early_stop_success_rate <= 1
+        ):
+            raise ValueError("early_stop_success_rate must be between 0 and 1 (0 disables it)")
+        if (
+            type(self.early_stop_evaluations) is not int
+            or self.early_stop_evaluations <= 0
+        ):
+            raise ValueError("early_stop_evaluations must be a positive integer")
+        rate = self.hand_rehearsal_learning_rate
+        if rate is not None and (not math.isfinite(rate) or rate <= 0):
+            raise ValueError("hand_rehearsal_learning_rate must be finite and positive")
+        if type(self.parallel_ppo) is not bool:
+            raise ValueError("parallel_ppo must be a boolean")
+        if self.parallel_ppo and self.device != "cpu":
+            raise ValueError("parallel_ppo requires CPU training")
         if (
             type(self.hand_rehearsal_interval) is not int
             or self.hand_rehearsal_interval < 0
@@ -114,6 +137,7 @@ class TrainingConfig:
             self.learning_rate <= 0
             or self.max_gradient_norm <= 0
             or self.entropy_coefficient < 0
+            or self.value_loss_coefficient < 0
         ):
             raise ValueError("invalid optimizer configuration")
         if not all(
@@ -122,6 +146,7 @@ class TrainingConfig:
                 self.learning_rate,
                 self.max_gradient_norm,
                 self.entropy_coefficient,
+                self.value_loss_coefficient,
                 *(
                     value for value in self.rewards.__dict__.values()
                     if value is not None
@@ -129,6 +154,8 @@ class TrainingConfig:
             )
         ):
             raise ValueError("optimizer and reward settings must be finite")
+        if type(self.fresh_evaluation_episodes) is not int or self.fresh_evaluation_episodes < 0:
+            raise ValueError("fresh_evaluation_episodes must be a nonnegative integer")
         if not 0 <= self.seed < 2**64 or not 0 <= self.evaluation_seed < 2**64:
             raise ValueError("seeds must be unsigned 64-bit integers")
         deck_names = {
@@ -156,6 +183,9 @@ class TrainingConfig:
             raw = os.getenv(f"BALATRO_{name.upper()}")
             if raw is not None:
                 default = getattr(defaults, name)
+                if name == "hand_rehearsal_learning_rate":
+                    values[name] = float(raw) if raw.strip() else None
+                    continue
                 if default is None:
                     values[name] = raw or None
                     continue
@@ -191,6 +221,8 @@ class TrainingConfig:
             values["rewards"] = ANTE1_REWARDS
         elif reward_profile == "ante2":
             values["rewards"] = ANTE2_REWARDS
+        elif reward_profile == "ante4":
+            values["rewards"] = ANTE4_REWARDS
         elif reward_profile != "default":
-            raise ValueError("unknown reward profile; choose default, ante1, or ante2")
+            raise ValueError("unknown reward profile; choose default, ante1, ante2, or ante4")
         return cls(**values)

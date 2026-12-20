@@ -32,6 +32,7 @@ def train(config, *, progress_callback=None):
     optimizer = policy_optimizers(model, config.learning_rate)
     start, evaluation, best_evaluation = 0, None, None
     rehearsal_state = None
+    evaluation_success_streak = 0
     if config.resume_checkpoint:
         state = load_checkpoint(
             config.resume_checkpoint, model, optimizer, config.resume_optimizer
@@ -64,6 +65,11 @@ def train(config, *, progress_callback=None):
             for name in evaluation_fields
         ):
             evaluation = state.evaluation
+            if all(
+                state.training_config.get(name) == getattr(config, name)
+                for name in ("early_stop_success_rate", "early_stop_evaluations")
+            ):
+                evaluation_success_streak = state.evaluation_success_streak
             if (
                 Path(config.resume_checkpoint).resolve()
                 == Path(config.checkpoint_path).resolve()
@@ -72,11 +78,13 @@ def train(config, *, progress_callback=None):
         for policy_optimizer in optimizer.values():
             for group in policy_optimizer.param_groups:
                 group["lr"] = config.learning_rate
-    if config.hand_rehearsal_interval:
+    if config.hand_rehearsal_interval or config.fresh_evaluation_episodes:
         training_end = (
             config.seed + (start + config.iterations) * config.episodes_per_update
         )
         evaluation_end = config.evaluation_seed + config.evaluation_episodes
+        if config.fresh_evaluation_episodes and max(training_end, evaluation_end) > 2**63:
+            raise ValueError("training and fixed seeds overlap the fresh evaluation range")
         if config.seed < evaluation_end and config.evaluation_seed < training_end:
             raise ValueError(
                 "training seed range overlaps the reserved evaluation games"
@@ -86,7 +94,7 @@ def train(config, *, progress_callback=None):
         if config.hand_rehearsal_interval
         else None
     )
-    checkpoints = CheckpointHistory(config, best_evaluation)
+    checkpoints = CheckpointHistory(config, best_evaluation, evaluation_success_streak)
     env_options = {
         "max_consecutive_rejections": config.max_consecutive_rejections,
         "stake": getattr(engine.Stake, config.stake),
@@ -97,17 +105,38 @@ def train(config, *, progress_callback=None):
         "boss_abilities": config.boss_abilities,
     }
 
-    def evaluate_current():
+    def evaluate_current(*, fresh_seed=None):
         return evaluate_model(
             model,
-            config.evaluation_episodes,
-            config.evaluation_seed,
+            config.evaluation_episodes if fresh_seed is None else config.fresh_evaluation_episodes,
+            config.evaluation_seed if fresh_seed is None else fresh_seed,
             config.horizon,
             batch_size=config.rollout_batch_size,
             decks=tuple(getattr(engine.Deck, name) for name in config.decks),
-            episode_callback=rehearsal.capture_evaluation if rehearsal else None,
+            randomize_seeds=fresh_seed is not None,
+            episode_callback=(
+                rehearsal.capture_evaluation if rehearsal and fresh_seed is None else None
+            ),
             **env_options,
         )
+
+    def evaluate_both(iteration):
+        started = perf_counter()
+        fixed = evaluate_current()
+        seed = config.evaluation_seed + iteration
+        fresh = evaluate_current(fresh_seed=seed) if config.fresh_evaluation_episodes else None
+        elapsed = perf_counter() - started
+        write_evaluation_metrics(writer, iteration, fixed)
+        if fresh is not None:
+            write_evaluation_metrics(writer, iteration, fresh, group="fresh_evaluation")
+            wins = fresh.episodes - fresh.losses - fresh.truncations
+            print(
+                f"Fresh evaluation | Iteration: {iteration} | "
+                f"Success: {fresh.win_rate:.1%} ({wins}/{fresh.episodes}) | "
+                f"Sampler seed: {seed}",
+                flush=True,
+            )
+        return fixed, elapsed
 
     completed = start
     save_needed = True
@@ -144,8 +173,7 @@ def train(config, *, progress_callback=None):
                 or (rehearsal is not None and rehearsal.needs_holdout)
             ):
                 initial_started = perf_counter()
-                evaluation = evaluate_current()
-                write_evaluation_metrics(writer, completed, evaluation)
+                evaluation, _ = evaluate_both(completed)
                 writer.add_scalar(
                     "timing/initial_eval_seconds",
                     perf_counter() - initial_started,
@@ -181,6 +209,8 @@ def train(config, *, progress_callback=None):
                         completed, evaluation, checkpoints.best_evaluation, None
                     )
             for iteration in range(completed, start + config.iterations):
+                if checkpoints.should_stop:
+                    break
                 iteration_started = perf_counter()
                 # An interrupted PPO update may have changed weights without
                 # advancing completed, so completion alone cannot track saves.
@@ -233,10 +263,14 @@ def train(config, *, progress_callback=None):
                 eval_seconds = save_seconds = 0.0
                 freshly_evaluated = False
                 if completed % config.evaluation_interval == 0:
-                    eval_started = perf_counter()
-                    evaluation = evaluate_current()
-                    eval_seconds = perf_counter() - eval_started
-                    write_evaluation_metrics(writer, completed, evaluation)
+                    evaluation, eval_seconds = evaluate_both(completed)
+                    checkpoints.record_evaluation(evaluation)
+                    if config.early_stop_success_rate:
+                        writer.add_scalar(
+                            "evaluation/success_streak",
+                            checkpoints.evaluation_success_streak,
+                            completed,
+                        )
                     freshly_evaluated = True
                 snapshot = checkpoints.snapshot_due(completed)
                 if freshly_evaluated or snapshot or rehearsal_due:
@@ -274,6 +308,12 @@ def train(config, *, progress_callback=None):
                             evaluation,
                             config.evaluation_seed,
                             checkpoints.best_evaluation,
+                        )
+                        + (
+                            f" | Target streak: {checkpoints.evaluation_success_streak}"
+                            f"/{config.early_stop_evaluations}"
+                            if config.early_stop_success_rate
+                            else ""
                         ),
                         flush=True,
                     )
@@ -281,6 +321,13 @@ def train(config, *, progress_callback=None):
                     progress_callback(
                         completed, evaluation, checkpoints.best_evaluation, summary
                     )
+            if checkpoints.should_stop:
+                print(
+                    f"Training stopped at iteration {completed}: "
+                    f"{checkpoints.evaluation_success_streak} consecutive evaluations "
+                    f"at or above {config.early_stop_success_rate:.1%} success; checkpoint saved.",
+                    flush=True,
+                )
         except KeyboardInterrupt:
             print("Training interrupted; saving current state")
         finally:

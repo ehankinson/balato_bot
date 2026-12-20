@@ -12,32 +12,55 @@ They share the visible game state and team objective, with no shared weights.
 The phase router chooses who acts; a pack follows its recorded return phase.
 There is no learned coordinator or separate inference-time hand scorer.
 
-From `python/`, start the configured fresh run with:
+From `python/`, start the configured Ante 4 run with:
 
 ```sh
 uv run --env-file .env -m simulation.trainer
 ```
 
-The current `.env` uses **fresh random weights for both policies**. The resume
-source is blank; previous checkpoints are preserved. Do not pass
-`--resume-latest` on this first launch. After interruption, continue the paired
-run with:
+The current `.env` continues the **best Ante 2 pair at iteration 27,700 (909/1,024 wins)**.
+Previous checkpoints are preserved. After interruption, continue the paired
+run rather than starting from that source again:
 
 ```sh
 uv run --env-file .env -m simulation.trainer --resume-latest
 ```
 
-The profile plays Red deck / White stake through the end of Ante 1, with normal
-boss effects. It stops before the Ante 1 boss shop. Settings are:
+The profile plays Red deck / White stake through the end of Ante 4, with normal
+boss effects. It stops before the Ante 4 boss shop. Settings are:
 
-- 256 training games per PPO iteration; four rollout workers, batch size 16.
-- Learning rate **0.0001** for each PPO optimizer and blind hand rehearsal.
+- 256 training games per PPO iteration; eighteen rollout workers, batch size 16.
+- Six CPU threads for model updates; each rollout worker uses one thread.
+- `BALATRO_PARALLEL_PPO=true` runs the independent CPU specialists concurrently
+  after computing shared team targets; shuffles retain the sequential RNG order.
+- Both PPO optimizers use learning rate **0.0001** and entropy coefficient **0.01**.
+  Blind rehearsal keeps its previous rate of **0.0001** via
+  `BALATRO_HAND_REHEARSAL_LEARNING_RATE`. A blank or absent override uses the PPO rate.
+- PPO critic MSE uses `BALATRO_VALUE_LOSS_COEFFICIENT` (default `0.5`). This
+  controls its gradient contribution without rescaling rewards, returns,
+  advantages, or the reported raw value loss. The main run retains this default;
+  isolated experiments can override it without editing the PPO implementation.
 - Two PPO epochs, minibatch size 256 per specialist.
-- Fixed 256-game deterministic evaluation every 100 iterations.
-- 10,000 PPO iterations for this fresh run.
+- At baseline and every 100 iterations, evaluate deterministic actions separately on
+  1,024 fixed games starting at seed 20260728 and 256 fresh random games.
+  Only fixed games determine best checkpoints, early stopping and rehearsal holdouts.
+  Fresh games use a local sampler seeded by the fixed seed plus the iteration,
+  drawing distinct seeds from the upper half of the unsigned 64-bit range.
+  Set `BALATRO_FRESH_EVALUATION_EPISODES=0` to disable them. Logs report
+  `evaluation/win_rate` and `fresh_evaluation/win_rate` separately.
+- 5,000 additional PPO iterations, ending at iteration 32,700 unless the success target is met.
+- Stop after three consecutive scheduled evaluations reach at least 90% success.
+  `BALATRO_EARLY_STOP_SUCCESS_RATE=0.90` sets the target and
+  `BALATRO_EARLY_STOP_EVALUATIONS=3` sets the required streak. A result below the
+  target resets the streak; a rate of `0` disables early stopping. With 1,024 games,
+  reaching 90% requires at least 922 wins. Startup baselines do not count.
+  The streak is saved in checkpoints and restored on resume when the evaluation
+  task and target settings match. Changing those settings resets the streak.
+  The stopping iteration is saved before training exits normally.
 
-Outputs are `tmp/paired_ante1.pt`, `tmp/paired_ante1.best.pt`, and
-`runs/paired_ante1`. One checkpoint contains both policies, both PPO optimizer
+Outputs are `tmp/ante4/restart_32700.pt`, `tmp/ante4/restart_32700.best.pt`, and
+`runs/paired_ante4_restart_32700`. The completed run and its best checkpoint remain
+in `tmp/ante2/extension_28500*.pt`. One checkpoint contains both policies, both PPO optimizer
 states, the blind rehearsal optimizer, replay queues, and curriculum metadata.
 Best checkpoints are selected by the complete pair's evaluation success.
 A checkpoint resumes the matched pair rather than mixing independently chosen
@@ -46,14 +69,20 @@ shop and blind weights.
 ## Shared rewards and learning
 
 Amounts are in `simulation/reward.py`, selected by
-`BALATRO_REWARD_PROFILE=ante1`:
+`BALATRO_REWARD_PROFILE=ante4`:
 
 | Outcome | Team reward |
 | --- | ---: |
-| Small Blind clear | +10 |
-| Big Blind clear | +25 |
-| Boss Blind clear | +50 |
-| Death | -100 |
+| Any blind cleared in Antes 1–3 | 0 |
+| Ante 4 Small Blind clear | +25 |
+| Ante 4 Big Blind clear | +50 |
+| Ante 4 Boss Blind clear (success) | +75 |
+| Death in Ante 1 | -100 |
+| Death in Ante 2 | -75 |
+| Death in Ante 3 or 4 | -50 |
+
+Death penalties add to rewards already earned. Clearing both early Ante 4
+blinds and losing to its boss earns +25 overall and counts as a loss.
 
 Discard, rejected-action, and Joker inventory shaping are disabled for this
 profile. The game emits one reward stream; rewards are not counted twice.
@@ -70,17 +99,42 @@ are collected. Scalar logs include `ppo/shop_update_count` and
 ## Blind hand rehearsal
 
 Every **10 PPO iterations**, **100 supervised updates** teach only the blind
-specialist to rank legal hands using the native scorer. This is an auxiliary
+specialist to predict legal hand scores using the native scorer. Score regression
+and a tie-aware highest-score recognition loss train the score-prediction output,
+not the policy's action-preference logits. This is an auxiliary
 loss, not an extra game reward. It cannot change shop weights or its PPO
 optimizer. Native scores never enter either policy's inference observations.
 Concealed or random scoring that cannot supply certain labels is skipped.
 
+Real rollouts keep using the policy's choices. Rehearsal reconstructs those
+boss encounters and labels the opening hand and later states after actual plays,
+discards and other actions. It never substitutes the oracle's preferred play.
+`GamePolicy.predict_best_hand` answers which hand has the highest predicted
+score; `choose`/`select_hand` and game decoding use the policy's playing preferences.
+The score and policy outputs share hidden layers, so auxiliary updates can still
+indirectly change behavior; this is not an isolated or frozen scoring model.
+
 The rolling queue contains the latest **2,500 reached boss encounters** from
-training games, from Ante 1. Each encounter retains its full command
+training games, across all four antes. Each encounter retains its full command
 prefix and only that boss's actions, preserving acquired Jokers, upgrades,
 deck changes, and boss effects. Each update samples up to 32 questions from
-this queue. Replays are stored in `tmp/paired_ante1.boss-replay.json` and in the
+this queue. Replays are stored in `tmp/ante4/restart_32700.boss-replay.json` and in the
 checkpoint.
+
+Checkpoints also record the native engine's game-rules version. A resume after
+the Black Hole pack-generation correction keeps both policies, both PPO
+optimizers, and the iteration budget, but discards old seed/command rehearsal
+histories and old evaluation grades. New games rebuild the queue and fixed
+holdout. The previous best is archived under `checkpoints/*.rules_1.*.best.pt`
+before the corrected-rule baseline is saved. Earlier win rates are not directly
+comparable across engine versions.
+
+Black Hole uses a separate 3-in-1,000 replacement roll for eligible Celestial
+and Spectral pack slots, including Omen Globe's Spectral draws. It is excluded
+from ordinary Spectral pools, shop offers, and Joker-generated Spectrals.
+Telescope's forced first Planet and ordinary duplicate suppression remain in
+effect; Showman can permit duplicates. Rebuild the native engine after Rust
+changes before restarting Python training.
 
 A separate fixed holdout contains up to 64 evaluation boss encounters and up
 to 256 scoreable questions. Evaluation seeds and held-out records cannot enter
@@ -89,6 +143,18 @@ held-out accuracy measures separate situations. Both are printed before and
 after rehearsal. Changing the ante target refreshes the holdout, while normal
 resumes retain its identities. Interrupted rehearsal resumes before the next
 PPO iteration.
+
+Printed held-out accuracy and score quality now measure **score recognition**,
+using predicted scores rather than playing preferences. Policy top-score choice
+rate is a separate diagnostic, not a rehearsal objective. Earlier logs measured
+policy preferences, so their accuracy percentages are not directly comparable.
+Score recognition can improve even when a strategic policy chooses another hand.
+
+Existing paired weights and both PPO optimizers resume unchanged. Rehearsal
+state version 3 records the new objective. Loading an older rehearsal state keeps
+its replay queues and progress, but resets only the auxiliary Adam history to
+discard momentum from the old policy-ranking objective. Standalone hand practice
+likewise resets old blind practice optimizer history when changing objectives.
 
 The main settings are `BALATRO_HAND_REHEARSAL_INTERVAL=10`,
 `BALATRO_HAND_REHEARSAL_UPDATES=100`,
@@ -103,20 +169,23 @@ Training success uses sampled actions; evaluation chooses the highest-probabilit
 legal actions. Compare the fixed evaluation results when assessing progress.
 
 ```sh
-uv run -m simulation.eval tmp/paired_ante1.best.pt --decks Red --stake White --stop-after-ante 1 --episodes 256 --seed 20260728
+uv run -m simulation.eval tmp/ante4/restart_32700.best.pt --decks Red --stake White --stop-after-ante 4 --episodes 1024 --seed 20260728
 ```
 
-Scalar event files are written under `runs/paired_ante1`, including training
+Scalar event files are written under `runs/paired_ante4_restart_32700`, including training
 reward/success, evaluation success, Ante 1 survival, per-policy update counts,
 and hand rehearsal measurements. Optional graph viewer:
 
 ```sh
-uv run tensorboard --logdir runs/paired_ante1 --host 127.0.0.1 --port 6006 --reload_interval 5
+uv run tensorboard --logdir runs/paired_ante4_restart_32700 --host 127.0.0.1 --port 6006 --reload_interval 5
 ```
 
 Standalone `simulation.hand_practice` loads/saves a complete pair and trains
 only its blind member. `simulation.training_benchmark` measures paired rollout
 and PPO; `simulation.benchmark` is a lower-level specialist microbenchmark.
+
+See [PERFORMANCE.md](PERFORMANCE.md) for measured CPU/GPU comparisons,
+worker/thread settings, and the limits of extrapolating to later antes.
 
 ## Archived models
 

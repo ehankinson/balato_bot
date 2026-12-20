@@ -32,6 +32,7 @@ def run_benchmark(
     repeats=3,
     threads=1,
     ppo_epochs=2,
+    parallel_ppo=False,
     minibatch_size=64,
     model_config=None,
     checkpoint=None,
@@ -85,6 +86,7 @@ def run_benchmark(
         episodes_per_update=episodes,
         rollout_batch_size=rollout_batch_size,
         ppo_epochs=ppo_epochs,
+        parallel_ppo=parallel_ppo,
         minibatch_size=minibatch_size,
         horizon=horizon,
         seed=seed,
@@ -129,6 +131,7 @@ def run_benchmark(
             "horizon": horizon,
             "rollout_batch_size": rollout_batch_size,
             "ppo_epochs": ppo_epochs,
+            "parallel_ppo": parallel_ppo,
             "minibatch_size": minibatch_size,
         },
     }
@@ -160,6 +163,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--ppo-epochs", type=int, default=2)
+    parser.add_argument("--parallel-ppo", action="store_true")
     parser.add_argument("--minibatch-size", type=int, default=64)
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
@@ -182,6 +186,7 @@ def main():
             repeats=args.repeats,
             threads=args.threads,
             ppo_epochs=args.ppo_epochs,
+            parallel_ppo=args.parallel_ppo,
             minibatch_size=args.minibatch_size,
             model_config=ModelConfig(args.width, args.heads, args.depth),
             checkpoint=args.checkpoint,

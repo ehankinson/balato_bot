@@ -11,8 +11,8 @@ use crate::core::shop::ShopItem;
 use crate::core::voucher::{random_shop_joker_edition, random_standard_pack_edition};
 use rand::prelude::{IndexedRandom, IteratorRandom, RngExt};
 
-pub(crate) const SOUL_PACK_ROLL_DENOMINATOR: u16 = 1_000;
-pub(crate) const SOUL_PACK_ROLL_THRESHOLD: u16 = 3;
+pub(crate) const RARE_PACK_ROLL_DENOMINATOR: u16 = 1_000;
+pub(crate) const RARE_PACK_ROLL_THRESHOLD: u16 = 3;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum BoosterPackKind {
@@ -88,6 +88,10 @@ impl ShopPack {
                         .most_played_hand()
                         .unwrap_or(crate::core::enums::PokerHand::HighCard),
                 )))
+            } else if self.kind == BoosterPackKind::Celestial
+                && black_hole_pack_roll(state, &generated_consumables)
+            {
+                PackOption::Consumable(Consumable::Spectral(Spectral::BlackHole))
             } else {
                 random_option(self.kind, state, &generated_consumables, &generated_jokers)
             };
@@ -382,9 +386,9 @@ pub(crate) fn random_shop_playing_card(state: &mut GameState) -> Card {
 
 fn random_arcana_card(state: &mut GameState, generated_consumables: &[Consumable]) -> Consumable {
     let soul = Consumable::Spectral(Spectral::Soul);
-    let soul_roll = state.rng.random_range(0..SOUL_PACK_ROLL_DENOMINATOR);
+    let soul_roll = state.rng.random_range(0..RARE_PACK_ROLL_DENOMINATOR);
     if consumable_available_in_pack(state, soul, generated_consumables)
-        && soul_pack_roll_succeeds(soul_roll)
+        && rare_pack_roll_succeeds(soul_roll)
     {
         return soul;
     }
@@ -419,23 +423,26 @@ fn random_planet(state: &mut GameState) -> Planet {
 }
 
 fn random_spectral_card(state: &mut GameState, generated_consumables: &[Consumable]) -> Consumable {
+    if black_hole_pack_roll(state, generated_consumables) {
+        return Consumable::Spectral(Spectral::BlackHole);
+    }
     let soul = Consumable::Spectral(Spectral::Soul);
-    let soul_roll = state.rng.random_range(0..SOUL_PACK_ROLL_DENOMINATOR);
+    let soul_roll = state.rng.random_range(0..RARE_PACK_ROLL_DENOMINATOR);
     if consumable_available_in_pack(state, soul, generated_consumables)
-        && soul_pack_roll_succeeds(soul_roll)
+        && rare_pack_roll_succeeds(soul_roll)
     {
         return soul;
     }
 
     let spectral = available_spectral_cards(state, generated_consumables)
         .into_iter()
-        .filter(|spectral| *spectral != Spectral::Soul)
+        .filter(|spectral| !spectral.is_pack_only())
         .choose(&mut state.rng)
         .or_else(|| {
             Spectral::ALL
                 .iter()
                 .copied()
-                .filter(|spectral| *spectral != Spectral::Soul)
+                .filter(|spectral| !spectral.is_pack_only())
                 .choose(&mut state.rng)
         })
         .expect("spectral choices are non-empty");
@@ -512,8 +519,18 @@ pub(crate) fn joker_available_in_pack(
             && !generated_jokers.contains(&kind))
 }
 
-pub(crate) const fn soul_pack_roll_succeeds(roll: u16) -> bool {
-    roll < SOUL_PACK_ROLL_THRESHOLD
+fn black_hole_pack_roll(state: &mut GameState, generated_consumables: &[Consumable]) -> bool {
+    let roll = state.rng.random_range(0..RARE_PACK_ROLL_DENOMINATOR);
+    rare_pack_roll_succeeds(roll)
+        && consumable_available_in_pack(
+            state,
+            Consumable::Spectral(Spectral::BlackHole),
+            generated_consumables,
+        )
+}
+
+pub(crate) const fn rare_pack_roll_succeeds(roll: u16) -> bool {
+    roll < RARE_PACK_ROLL_THRESHOLD
 }
 
 pub(crate) fn planet_for_hand(hand: crate::core::enums::PokerHand) -> Planet {

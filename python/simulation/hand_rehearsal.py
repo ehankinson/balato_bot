@@ -1,4 +1,4 @@
-"""Best-hand rehearsal on the latest boss entries reached in training rollouts."""
+"""Score recognition on states from the policy's actual boss-blind trajectories."""
 
 import json
 from collections import OrderedDict, deque
@@ -114,28 +114,31 @@ class HandRehearsal:
         self._question_cache = OrderedDict()
         self._heldout_questions = None
         # Separate moments, shared model: critic moments do not enter practice.
-        self.optimizer = Adam(model.parameters(), lr=config.learning_rate)
+        rate = config.hand_rehearsal_learning_rate or config.learning_rate
+        self.optimizer = Adam(model.parameters(), lr=rate)
         self.updates_completed = 0
         self.pending_iteration = None
         self.pending_updates_remaining = 0
         if state is not None:
             version = state.get("version")
-            if version not in (1, 2):
+            if version not in (1, 2, 3):
                 raise ValueError("unsupported hand rehearsal state version")
-            # Explicit migration of the existing 25-entry checkpoints. Their
-            # model, optimizer, replay records and unfinished updates survive.
+            # Preserve replay records and unfinished update counters when
+            # expanding old queues or changing the rehearsal objective.
             self.entries.extend(BossReplayEntry.from_state(e) for e in state["entries"])
-            if version == 2:
+            if version >= 2:
                 self.heldout_entries = [
                     BossReplayEntry.from_state(e)
                     for e in state["heldout_entries"][
                         : config.hand_rehearsal_holdout_capacity
                     ]
                 ]
-            if config.resume_optimizer:
+            # Old momentum includes policy-ranking gradients. Keep the learned
+            # weights/replay, but start the score-only optimizer fresh once.
+            if config.resume_optimizer and version == 3:
                 self.optimizer.load_state_dict(state["optimizer_state_dict"])
             for group in self.optimizer.param_groups:
-                group["lr"] = config.learning_rate
+                group["lr"] = rate
             self.updates_completed = state["updates_completed"]
             self.pending_iteration = state["pending_iteration"]
             self.pending_updates_remaining = state["pending_updates_remaining"]
@@ -206,7 +209,7 @@ class HandRehearsal:
 
     def state_dict(self):
         return {
-            "version": 2,
+            "version": 3,
             "entries": [e.to_state() for e in self.entries],
             "heldout_entries": [e.to_state() for e in self.heldout_entries],
             "optimizer_state_dict": self.optimizer.state_dict(),
@@ -224,6 +227,7 @@ class HandRehearsal:
                 {
                     "version": 2,
                     "training_iteration": iteration,
+                    "game_rules_version": engine.rules_version(),
                     "capacity": self.entries.maxlen,
                     "heldout_capacity": self.config.hand_rehearsal_holdout_capacity,
                     "order": "training_game_order_oldest_first",
@@ -348,6 +352,8 @@ class HandRehearsal:
                 practice_accuracy_after=after["accuracy"],
                 practice_score_quality_before=before["score_quality"],
                 practice_score_quality_after=after["score_quality"],
+                practice_policy_best_hand_rate_before=before["policy_best_hand_rate"],
+                practice_policy_best_hand_rate_after=after["policy_best_hand_rate"],
             )
         if heldout_before is not None:
             after = evaluate_practice(model, heldout)
@@ -356,10 +362,11 @@ class HandRehearsal:
                 heldout_accuracy_after=after["accuracy"],
                 heldout_score_quality_before=heldout_before["score_quality"],
                 heldout_score_quality_after=after["score_quality"],
+                heldout_policy_best_hand_rate_before=before["policy_best_hand_rate"],
+                heldout_policy_best_hand_rate_after=after["policy_best_hand_rate"],
             )
         if losses:
             metrics.update(
-                ranking_loss=sum(m["ranking_loss"] for m in losses) / len(losses),
                 score_loss=sum(m["score_loss"] for m in losses) / len(losses),
             )
         metrics.update(
@@ -386,12 +393,15 @@ def format_rehearsal_summary(iteration, metrics):
         text += " | No scoreable training hands"
     if metrics["heldout_questions"]:
         text += (
-            f" | Held-out best hand: {metrics['heldout_accuracy_before']:.1%} -> "
+            f" | Held-out score recognition: {metrics['heldout_accuracy_before']:.1%} -> "
             f"{metrics['heldout_accuracy_after']:.1%} ({metrics['heldout_questions']})"
             f" | Held-out score quality: {metrics['heldout_score_quality_after']:.1%}"
+            f" | Policy picks top score (diagnostic): "
+            f"{metrics['heldout_policy_best_hand_rate_before']:.1%} -> "
+            f"{metrics['heldout_policy_best_hand_rate_after']:.1%}"
         )
     else:
-        text += " | Held-out best hand: unavailable (no scoreable evaluation hands)"
-    if "ranking_loss" in metrics:
-        text += f" | Rank loss: {metrics['ranking_loss']:.3f}"
+        text += " | Held-out score recognition: unavailable (no scoreable evaluation hands)"
+    if "score_loss" in metrics:
+        text += f" | Score loss: {metrics['score_loss']:.3f}"
     return text

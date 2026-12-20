@@ -915,7 +915,9 @@
           {
             "kind": 14,
             "source": 0,
-            "targets": null,
+            "targets": [
+              0
+            ],
             "order": null
           },
           {
@@ -931,122 +933,25 @@
             "order": null
           },
           {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              5,
-              4,
-              3,
-              6,
-              2,
-              7,
-              1,
-              0
-            ]
-          },
-          {
-            "kind": 3,
+            "kind": 2,
             "source": null,
             "targets": [
-              0,
-              1,
-              5,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              5,
-              1,
-              7,
-              2,
-              0,
-              4,
-              3,
-              6
-            ]
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              2,
-              3,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              2,
-              3,
-              4,
               5,
               7
             ],
             "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              3,
-              4,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              6,
-              0,
-              3,
-              1,
-              2,
-              5,
-              4,
-              7
-            ]
           },
           {
             "kind": 2,
             "source": null,
             "targets": [
-              1,
-              2,
+              0,
               3,
-              4,
-              5
+              5,
+              6,
+              7
             ],
             "order": null
-          },
-          {
-            "kind": 4,
-            "source": 0,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 15,
-            "source": null,
-            "targets": null,
-            "order": [
-              1,
-              0
-            ]
           },
           {
             "kind": 12,
@@ -1055,28 +960,27 @@
             "order": null
           }
         ],
-        "observation_digest": "b0625b15ef481018369984805ae4825d8ad5382291b6c2fea42e3c98d96dfe81",
+        "observation_digest": "d6de3b31f9f3486b22ae465716a9a65c0cd3507f85ac3e455545599e8b10f124",
         "source_outcome": "win",
         "boss_id": 13,
         "joker_ids": [
-          53,
           118
         ],
         "deck_cards": 52,
-        "consumables": 0,
+        "consumables": 1,
         "hand_levels": [
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
         ],
         "enhanced_cards": 0
       }

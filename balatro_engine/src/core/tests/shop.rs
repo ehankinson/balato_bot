@@ -2,7 +2,7 @@ use super::*;
 
 use crate::core::card::Card;
 use crate::core::enums::{
-    Consumable, Decks, Edition, Enhancement, Rank, Seal, Suit, Tarot, Vouchers,
+    Consumable, Decks, Edition, Enhancement, Rank, Seal, Spectral, Suit, Tarot, Vouchers,
 };
 use crate::core::joker::Joker;
 use crate::core::joker_types::JokerKind;
@@ -417,6 +417,33 @@ fn shop_consumable_prices_match_their_card_types() {
     assert_eq!(tarot.price(&state), 3);
     assert_eq!(planet.price(&state), 3);
     assert_eq!(spectral.price(&state), SPECTRAL_CONSUMABLE_PRICE);
+}
+
+#[test]
+fn regular_spectral_shop_pool_and_exhausted_fallback_exclude_pack_only_cards() {
+    for exhausted in [false, true] {
+        let mut state = GameState::new(392);
+        if exhausted {
+            for card in Spectral::ALL.into_iter().filter(|s| !s.is_pack_only()) {
+                state
+                    .consumables
+                    .push(crate::core::consumable::OwnedConsumable::new(
+                        Consumable::Spectral(card),
+                        SPECTRAL_CONSUMABLE_PRICE,
+                    ));
+            }
+        }
+        for _ in 0..1_000 {
+            let ShopItem::Consumable {
+                consumable: Consumable::Spectral(card),
+                ..
+            } = random_base_item(ShopOfferKind::Spectral, &mut state)
+            else {
+                panic!("expected spectral");
+            };
+            assert!(!card.is_pack_only());
+        }
+    }
 }
 
 #[test]

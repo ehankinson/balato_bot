@@ -1,4 +1,5 @@
 import os
+import random
 import shutil
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -39,6 +40,7 @@ def evaluate_model(
     batch_size=16,
     stake=engine.Stake.White,
     episode_callback=None,
+    randomize_seeds=False,
     **env_options,
 ):
     if episodes <= 0:
@@ -47,7 +49,12 @@ def evaluate_model(
         raise ValueError("evaluation deck mix cannot be empty")
     if env_options.get("boss_dataset"):
         env_options["boss_split"] = "evaluation"
-    seeds = [seed + index for index in range(episodes)]
+    # A local generator keeps diagnostic games independent of training RNG.
+    # Reserve the upper half of the engine's u64 space for fresh games.
+    if randomize_seeds:
+        seeds = random.Random(seed).sample(range(2**63, 2**64 - 1), episodes)
+    else:
+        seeds = [seed + index for index in range(episodes)]
     results = collect_runs(
         model,
         seeds,
@@ -91,6 +98,7 @@ class CheckpointState:
     best_evaluation: EvaluationMetrics | None
     training_config: dict
     hand_rehearsal_state: dict | None = None
+    evaluation_success_streak: int = 0
 
 
 def _read_checkpoint(path, device):
@@ -124,6 +132,7 @@ def save_checkpoint(
     best_evaluation=None,
     practice_state=None,
     hand_rehearsal_state=None,
+    evaluation_success_streak=0,
 ):
     path = Path(path).absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +141,7 @@ def save_checkpoint(
         {
             "schema_version": SCHEMA_VERSION,
             "architecture": ARCHITECTURE,
+            "game_rules_version": engine.rules_version(),
             "model_config": asdict(model.config),
             "resource_limits": asdict(model.limits),
             "training_config": asdict(config),
@@ -146,6 +156,7 @@ def save_checkpoint(
             "best_evaluation": asdict(best_evaluation) if best_evaluation else None,
             "practice": practice_state,
             "hand_rehearsal": hand_rehearsal_state,
+            "evaluation_success_streak": evaluation_success_streak,
         },
         temporary,
     )
@@ -155,11 +166,42 @@ def save_checkpoint(
 class CheckpointHistory:
     """Save latest weights, historical snapshots, and fresh evaluation winners."""
 
-    def __init__(self, config, best_evaluation=None):
+    def __init__(self, config, best_evaluation=None, evaluation_success_streak=0):
         self.config = config
+        self.evaluation_success_streak = evaluation_success_streak
         self.path = Path(config.checkpoint_path)
         self.best_path = self.path.with_name(f"{self.path.stem}.best{self.path.suffix}")
         self.best_evaluation = best_evaluation
+        if self.best_path.exists():
+            previous = _read_checkpoint(self.best_path, "cpu")
+            rules = previous.get("game_rules_version", 1)
+            if rules != engine.rules_version():
+                archive = self.path.parent / "checkpoints" / (
+                    f"{self.path.stem}.rules_{rules}.iter_"
+                    f"{previous['iterations_completed']:06d}.best{self.path.suffix}"
+                )
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                if not archive.exists():
+                    shutil.copyfile(self.best_path, archive)
+                self.best_evaluation = None
+                self.evaluation_success_streak = 0
+
+    @property
+    def should_stop(self):
+        return (
+            self.config.early_stop_success_rate > 0
+            and self.evaluation_success_streak >= self.config.early_stop_evaluations
+        )
+
+    def record_evaluation(self, evaluation):
+        """Count scheduled evaluations; startup baselines do not extend the streak."""
+        if (
+            self.config.early_stop_success_rate > 0
+            and evaluation.win_rate >= self.config.early_stop_success_rate
+        ):
+            self.evaluation_success_streak += 1
+        else:
+            self.evaluation_success_streak = 0
 
     def snapshot_due(self, iteration):
         interval = self.config.checkpoint_interval
@@ -198,6 +240,7 @@ class CheckpointHistory:
                 self.config,
                 best_evaluation=evaluation,
                 hand_rehearsal_state=hand_rehearsal_state,
+                evaluation_success_streak=self.evaluation_success_streak,
             )
             # Update only after the atomic best-file write succeeds. A later
             # snapshot/latest failure must not erase an already saved winner.
@@ -217,6 +260,7 @@ class CheckpointHistory:
                 self.config,
                 best_evaluation=self.best_evaluation,
                 hand_rehearsal_state=hand_rehearsal_state,
+                evaluation_success_streak=self.evaluation_success_streak,
             )
         save_checkpoint(
             self.path,
@@ -227,6 +271,7 @@ class CheckpointHistory:
             self.config,
             best_evaluation=self.best_evaluation,
             hand_rehearsal_state=hand_rehearsal_state,
+            evaluation_success_streak=self.evaluation_success_streak,
         )
 
 
@@ -250,16 +295,23 @@ def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
     if load_optimizer:
         for role in ROLES:
             optimizer[role].load_state_dict(checkpoint["optimizer_state_dict"][role])
+    same_rules = checkpoint.get("game_rules_version", 1) == engine.rules_version()
+    if not same_rules:
+        print(
+            "Game rules changed: restored model/PPO state; clearing old rehearsal "
+            "histories and evaluation records for the new engine.", flush=True,
+        )
     return CheckpointState(
         checkpoint["iterations_completed"],
         EvaluationMetrics(**checkpoint["evaluation"])
-        if checkpoint.get("evaluation")
+        if same_rules and checkpoint.get("evaluation")
         else None,
         EvaluationMetrics(**checkpoint["best_evaluation"])
-        if checkpoint.get("best_evaluation")
+        if same_rules and checkpoint.get("best_evaluation")
         else None,
         checkpoint["training_config"],
-        checkpoint.get("hand_rehearsal"),
+        checkpoint.get("hand_rehearsal") if same_rules else None,
+        checkpoint.get("evaluation_success_streak", 0) if same_rules else 0,
     )
 
 

@@ -1,4 +1,4 @@
-"""Practice the blind specialist on best-hand questions; preserve its shop partner."""
+"""Teach score recognition to the blind specialist; preserve its shop partner."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 
 from simulation.boss_curriculum import BossDataset
-from simulation.hand_ranking import supervised_hand_loss
+from simulation.hand_ranking import score_prediction_loss
 from simulation.hand_ranking_data import (
     TRAINING_SAMPLER,
     TrainingQuestionSampler,
@@ -107,7 +107,7 @@ def update_practice(model, optimizer, questions, max_gradient_norm=0.5):
     model.train()
     optimizer.zero_grad(set_to_none=True)
     observations = [q.observation for q in questions]
-    total_ranking = total_regression = 0.0
+    total_regression = 0.0
     for start, stop in model.chunk_bounds(observations):
         chunk = questions[start:stop]
         predictions = model.rank_hands(
@@ -115,21 +115,18 @@ def update_practice(model, optimizer, questions, max_gradient_norm=0.5):
         )
         losses = []
         for prediction, question in zip(predictions, chunk):
-            loss, ranking, regression = supervised_hand_loss(
-                prediction, question.scores
-            )
+            prediction.check_finite()
+            loss = score_prediction_loss(prediction, question.scores)
             if not torch.isfinite(loss):
                 raise FloatingPointError("non-finite supervised hand loss")
             losses.append(loss)
-            total_ranking += float(ranking.detach())
-            total_regression += float(regression.detach())
+            total_regression += float(loss.detach())
         (torch.stack(losses).sum() / len(questions)).backward()
     norm = torch.nn.utils.clip_grad_norm_(
         model.parameters(), max_gradient_norm, error_if_nonfinite=True
     )
     optimizer.step()
     return {
-        "ranking_loss": total_ranking / len(questions),
         "score_loss": total_regression / len(questions),
         "gradient_norm": float(norm),
     }
@@ -138,7 +135,7 @@ def update_practice(model, optimizer, questions, max_gradient_norm=0.5):
 def evaluate_practice(model, questions):
     if not questions:
         raise ValueError("evaluation needs held-out questions")
-    correct = initial_correct = initial_count = 0
+    correct = initial_correct = initial_count = policy_correct = 0
     qualities = []
     score_errors = []
     was_training = model.training
@@ -153,8 +150,10 @@ def evaluate_practice(model, questions):
                 )
                 for prediction, question in zip(predictions, chunk):
                     prediction.check_finite()
-                    index = int(prediction.logits.argmax())
+                    index = int(prediction.log_scores.argmax())
                     maximum = max(question.scores)
+                    policy_index = int(prediction.logits.argmax())
+                    policy_correct += int(question.scores[policy_index] == maximum)
                     score = question.scores[index]
                     hit = score == maximum
                     correct += int(hit)
@@ -174,6 +173,7 @@ def evaluate_practice(model, questions):
         "correct": correct,
         "questions": len(questions),
         "accuracy": correct / len(questions),
+        "policy_best_hand_rate": policy_correct / len(questions),
         "score_quality": sum(qualities) / len(qualities),
         "initial_correct": initial_correct,
         "initial_questions": initial_count,
@@ -193,6 +193,7 @@ def save_practice(path, model, optimizer, updates, config, metadata, evaluation)
         None,
         config,
         practice_state={
+            "objective": "score_prediction_v1",
             "updates": updates,
             "data_metadata": metadata,
             "training_sampler": TRAINING_SAMPLER,
@@ -206,7 +207,7 @@ def save_practice(path, model, optimizer, updates, config, metadata, evaluation)
             {
                 "architecture": ARCHITECTURE,
                 "updates": updates,
-                "selection": "best_hand_accuracy_then_score_quality",
+                "selection": "score_prediction_accuracy_then_score_quality",
                 "evaluation": evaluation,
                 "data_metadata": metadata,
                 "training_sampler": TRAINING_SAMPLER,
@@ -276,7 +277,7 @@ def train_hand_practice(config, *, evaluate_only=False, collect_only=False):
         )
         save_questions(config.questions_path, splits, counts, metadata)
     print(
-        f"Ranking data | Training templates: {counts['train']['questions']} | "
+        f"Score practice data | Training templates: {counts['train']['questions']} | "
         f"Fixed held out: {counts['evaluation']['questions']} | "
         f"Skipped uncertain: {counts['train']['skipped'] + counts['evaluation']['skipped']}",
         flush=True,
@@ -311,6 +312,8 @@ def train_hand_practice(config, *, evaluate_only=False, collect_only=False):
     optimizer = policy_optimizers(model, config.learning_rate)
     if source:
         for role, policy_optimizer in optimizer.items():
+            if role == "blind" and source["practice"].get("objective") != "score_prediction_v1":
+                continue
             policy_optimizer.load_state_dict(source["optimizer_state_dict"][role])
             for group in policy_optimizer.param_groups:
                 group["lr"] = config.learning_rate
@@ -324,7 +327,7 @@ def train_hand_practice(config, *, evaluate_only=False, collect_only=False):
             else "n/a"
         )
         print(
-            f"Ranking evaluation | Update: {update} | Best hand: {grade['accuracy']:.1%} "
+            f"Score recognition | Update: {update} | Best hand: {grade['accuracy']:.1%} "
             f"({grade['correct']}/{grade['questions']}) | Score quality: {grade['score_quality']:.1%} "
             f"| Starting hands: {initial} | Log-score error: {grade['mean_log_score_error']:.3f}",
             flush=True,
@@ -332,7 +335,7 @@ def train_hand_practice(config, *, evaluate_only=False, collect_only=False):
         if writer:
             for key, value in grade.items():
                 if value is not None:
-                    writer.add_scalar(f"ranking_evaluation/{key}", value, update)
+                    writer.add_scalar(f"score_prediction_evaluation/{key}", value, update)
         return grade
 
     if evaluate_only:
@@ -404,19 +407,19 @@ def train_hand_practice(config, *, evaluate_only=False, collect_only=False):
                     latest_evaluation,
                 )
                 for key, value in metrics.items():
-                    writer.add_scalar(f"ranking_training/{key}", value, update)
+                    writer.add_scalar(f"score_prediction_training/{key}", value, update)
                 for key, value in {
                     "resampled_questions": batch.resampled,
                     "retained_questions": batch.retained,
                     "uncertain_attempts": batch.uncertain_attempts,
                 }.items():
-                    writer.add_scalar(f"ranking_training/{key}", value, update)
+                    writer.add_scalar(f"score_prediction_training/{key}", value, update)
                 print(
-                    f"Ranking update {update} | Questions: {len(questions)} | "
+                    f"Score practice update {update} | Questions: {len(questions)} | "
                     f"Candidate labels: {sum(len(q.scores) for q in questions)} | "
                     f"Resampled: {batch.resampled} | Retained: {batch.retained} | "
                     f"Uncertain: {batch.uncertain_attempts} | "
-                    f"Rank loss: {metrics['ranking_loss']:.3f} | Score loss: {metrics['score_loss']:.3f}",
+                    f"Score loss: {metrics['score_loss']:.3f}",
                     flush=True,
                 )
                 if (

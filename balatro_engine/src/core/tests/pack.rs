@@ -4,9 +4,9 @@ use crate::core::enums::{Consumable, Planet, PokerHand, Spectral, Tarot};
 use crate::core::joker::Joker;
 use crate::core::joker_types::JokerKind;
 use crate::core::pack::{
-    BoosterPackKind, BoosterPackSize, PackError, PackOption, SHOP_PACK_WEIGHTS,
-    SOUL_PACK_ROLL_DENOMINATOR, ShopPack, consumable_available_in_pack, joker_available_in_pack,
-    soul_pack_roll_succeeds,
+    BoosterPackKind, BoosterPackSize, PackError, PackOption, RARE_PACK_ROLL_DENOMINATOR,
+    SHOP_PACK_WEIGHTS, ShopPack, consumable_available_in_pack, joker_available_in_pack,
+    rare_pack_roll_succeeds,
 };
 use crate::core::shop::{ShopItem, ShopState};
 
@@ -270,9 +270,104 @@ fn buffoon_packs_do_not_repeat_owned_or_visible_jokers_without_showman() {
 }
 
 #[test]
-fn soul_pack_probability_uses_the_0_3_percent_boundary() {
-    assert!(soul_pack_roll_succeeds(0));
-    assert!(soul_pack_roll_succeeds(2));
-    assert!(!soul_pack_roll_succeeds(3));
-    assert!(!soul_pack_roll_succeeds(SOUL_PACK_ROLL_DENOMINATOR - 1));
+fn rare_pack_probability_uses_the_0_3_percent_boundary() {
+    assert!(rare_pack_roll_succeeds(0));
+    assert!(rare_pack_roll_succeeds(2));
+    assert!(!rare_pack_roll_succeeds(3));
+    assert!(!rare_pack_roll_succeeds(RARE_PACK_ROLL_DENOMINATOR - 1));
+    assert_eq!(
+        (0..RARE_PACK_ROLL_DENOMINATOR)
+            .filter(|&r| rare_pack_roll_succeeds(r))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn black_hole_replaces_celestial_and_spectral_slots_at_rare_rates() {
+    for kind in [BoosterPackKind::Celestial, BoosterPackKind::Spectral] {
+        let mut black_holes = 0;
+        for seed in 0..2_000 {
+            let mut state = GameState::new(seed);
+            let opening = ShopPack::new(kind, BoosterPackSize::Mega, 8).open(&mut state);
+            let count = opening
+                .options()
+                .iter()
+                .filter(|option| {
+                    matches!(
+                        option,
+                        PackOption::Consumable(Consumable::Spectral(Spectral::BlackHole))
+                    )
+                })
+                .count();
+            assert!(count <= 1, "duplicates require Showman");
+            black_holes += count;
+        }
+        // Fixed seeded samples catch both a missing roll and the old ordinary
+        // ~1/17 Spectral draw; the exact 3/1000 boundary is tested separately.
+        assert!((8..=65).contains(&black_holes), "{kind:?}: {black_holes}");
+    }
+}
+
+#[test]
+fn black_hole_preserves_the_telescope_guarantee_and_respects_ownership() {
+    for seed in 0..2_000 {
+        let mut state = GameState::new(seed);
+        state
+            .redeem_voucher(crate::core::enums::Vouchers::Telescope)
+            .unwrap();
+        let pack = ShopPack::new(BoosterPackKind::Celestial, BoosterPackSize::Normal, 4);
+        let opening = pack.open(&mut state);
+        assert!(matches!(
+            opening.options()[0],
+            PackOption::Consumable(Consumable::Planet(Planet::Pluto))
+        ));
+        state
+            .add_consumable(Consumable::Spectral(Spectral::BlackHole))
+            .unwrap();
+        for kind in [BoosterPackKind::Celestial, BoosterPackKind::Spectral] {
+            let opening = ShopPack::new(kind, BoosterPackSize::Mega, 8).open(&mut state);
+            assert!(opening.options().iter().all(|option| !matches!(
+                option,
+                PackOption::Consumable(Consumable::Spectral(Spectral::BlackHole))
+            )));
+        }
+    }
+}
+
+#[test]
+fn exhausted_regular_spectral_pack_pool_never_falls_back_to_rare_cards() {
+    let mut state = GameState::new(834);
+    for card in Spectral::ALL {
+        state
+            .consumables
+            .push(crate::core::consumable::OwnedConsumable::new(
+                Consumable::Spectral(card),
+                4,
+            ));
+    }
+    for _ in 0..500 {
+        let opening =
+            ShopPack::new(BoosterPackKind::Spectral, BoosterPackSize::Mega, 8).open(&mut state);
+        assert!(opening.options().iter().all(|o| matches!(o,
+            PackOption::Consumable(Consumable::Spectral(s)) if !s.is_pack_only())));
+    }
+}
+
+#[test]
+fn joker_generated_spectrals_exclude_pack_only_cards() {
+    let mut state = GameState::new(835);
+    for _ in 0..1_000 {
+        state.consumables.clear();
+        state.materialize_generated_effects(
+            &[JokerOperation::GenerateConsumable {
+                kind: GeneratedConsumable::Spectral,
+                count: 1,
+            }],
+            &mut [],
+            None,
+        );
+        assert!(matches!(state.consumables[0].consumable,
+            Consumable::Spectral(s) if !s.is_pack_only()));
+    }
 }

@@ -1,0 +1,148 @@
+# Training performance
+
+Measured on the local 18-core Apple Silicon Mac (6 performance cores,
+12 efficiency cores, 64 GiB memory), using PyTorch 2.12 and a frozen paired
+Ante 2 checkpoint. Reports and scripts are in ignored `tmp/speed_audit/`.
+
+## Measurements
+
+Recent training logs showed a median 47-second ordinary iteration: about
+10 seconds for rollout collection and 37 seconds in the training stage.
+The mean was 51 seconds including periodic rehearsal and evaluation work.
+The training stage includes replay capture/export and rehearsal, not only PPO.
+
+A separate one-update training run using the optimized scorer, six learner
+threads and twelve rollout workers measured **21.95 seconds** for its ordinary
+iteration (256 games, 17,938 decisions, 142 optimizer steps). Its startup,
+baseline evaluation and final save brought the complete train call to 43.06
+seconds. It wrote only benchmark checkpoints. This sampled batch is different
+from the previous log batches, so use the frozen PPO comparison below for a
+controlled speedup measurement. Periodic rehearsal/evaluation iterations are
+not represented by the 21.95-second ordinary iteration.
+
+The controlled PPO benchmark replays exactly the same 17,620 decisions from
+256 games, with two PPO epochs, minibatches of 256, and 138 optimizer steps.
+It restores identical starting weights and random seeds for each repeat.
+
+| PPO configuration | Seconds |
+| --- | ---: |
+| Original scorer, 1 CPU thread | 33.32 |
+| Batched scorer, 6 CPU threads | 15.91, 15.88 |
+
+On a smaller fixed 4,354-decision batch, original PPO timings with 1, 2, 4,
+and 6 CPU threads were approximately 8.0, 6.7, 5.7, and 5.5 seconds.
+The batched scorer with 6 threads took 3.9 seconds. Metal GPU PPO took
+29.0 seconds on its first run and 5.7 seconds warm on that same smaller batch.
+GPU initialization must be separated from warmed throughput; CPU remains
+faster for this measured workload.
+Increasing the optimized learner to 12 and 18 threads took 3.87 and 4.24
+seconds respectively on the smaller batch; using all CPU threads did not help.
+
+The original scorer allocated a tensor and performed indexed assignments
+for every candidate hand. Profiling a 64-game update counted about 318,000
+`torch.tensor` calls. The scorer now builds candidate indices together and
+executes one head call per question batch. Candidate order, selected/held-card
+features, network weights and architecture, labels, losses, and legal actions
+are preserved. CPU and GPU prediction/gradient tests compare against individual
+candidate feature construction, including different hand lengths and slot order.
+Batched scoring uses larger temporary tensors than scoring one question at a time.
+
+Warmed rollout collection on 256 fixed game seeds:
+
+| Workers | Batch size | Seconds | Decisions | Decisions/s |
+| --- | --- | ---: | ---: | ---: |
+| 4 | 16 | 7.67 | 17,620 | 2,297 |
+| 6 | 16 | 6.52 | 17,695 | 2,715 |
+| 8 | 16 | 5.68 | 18,154 | 3,198 |
+| 12 | 16 | 5.00 | 17,155 | 3,429 |
+| 18 | 16 | 4.21 | 17,055 | 4,050 |
+
+Worker counts change the sharded sampling RNG streams, so decision counts and
+sampled trajectories differ. These are throughput measurements, not evidence
+that one configuration learns better. The first rollout for each process pool
+also includes worker startup and is excluded from this table.
+
+## Selected local settings
+
+`.env` uses `OMP_NUM_THREADS=6`, `BALATRO_ROLLOUT_WORKERS=18`, CPU training,
+and rollout batch size 16. Workers explicitly set their own torch thread count
+to one. Collection and PPO run sequentially, so the eighteen workers and six
+learner threads are not all doing active model work at once.
+
+Resume the current run rather than restarting its original checkpoint:
+
+```sh
+uv run --no-sync --env-file .env -m simulation.trainer --resume-latest
+```
+
+Games per update, PPO epochs/minibatches, rewards, learning rate, evaluation,
+and rehearsal frequency are unchanged. Existing paired checkpoints still load.
+
+## Ante 8 target
+
+The roughly 21-second sum of warmed rollout and PPO timings is not a complete
+iteration measurement: it excludes replay export, rehearsal, evaluation,
+checkpoint writes and startup. Nor does Ante 2 measure the cost of full Ante 8
+runs. A policy that dies early does less work, so stopping an early-stage policy
+at Ante 8 would produce misleading timing evidence.
+
+Before promising 256 complete Ante 8 games plus learning in 40 seconds, collect
+representative later-ante trajectories and measure decisions per update,
+observation sizes, hand-candidate counts and end-to-end time. Likely next
+profiling targets are attention/backpropagation, CPU feature construction,
+hand-label generation and replay export, and process serialization. Consider
+parallel specialist updates or larger GPU batches only after measuring those
+costs and checking that the same learning work is retained.
+
+## Concurrent CPU updates
+
+`BALATRO_PARALLEL_PPO=true` enables concurrent shop/blind optimizer updates on
+CPU. The portable default is false; GPU configurations reject this CPU-only
+setting. Shared team returns and advantages are calculated before splitting
+the work. Shuffle permutations are generated in role order on the main thread,
+so thread scheduling cannot change minibatches or consume the shared RNG.
+Both updates finish before new rollouts, rehearsal, or checkpoint saving. An
+exception also waits for both workers before propagating to the trainer.
+
+With the same 17,620-decision batch, weights and 138 optimizer steps:
+
+| PPO scheduling | Seconds |
+| --- | ---: |
+| Original sequential update | 15.84 |
+| Sequential update with precomputed permutations | 15.79 |
+| Concurrent update, six CPU threads | 14.01, 14.15 |
+
+Using the production concurrent path on the smaller frozen batch, three,
+four and six threads took about 3.67, 3.49 and 3.28 seconds respectively.
+The local six-thread setting is retained.
+
+Every parameter matched the sequential reference within numerical tolerance. Tests also compare two
+successive Adam updates, optimizer state, metrics and RNG state, with and
+without the hand-ranking head. The observed saving is about 11%, rather than
+2x: the blind specialist dominates and shares CPU/memory resources with the
+shop specialist. In the sequential reference, shop took 4.36 seconds and
+blind 11.42 seconds; concurrently their durations increased to about 7 and
+14 seconds.
+
+A separate full iteration using concurrent updates and eighteen rollout
+workers took 21.05 seconds for 256 sampled games. It is a different sampled
+batch from the 21.95-second earlier end-to-end run; the frozen PPO comparison
+above isolates the scheduling change.
+
+The optimized sequential profile on the smaller batch attributed roughly 42%
+of time to backward execution, 29% to encoder forward/preparation, and 24% to
+action/hand evaluation. The latter includes candidate construction, validation
+and features, not just neural layers. Further improvement needs work in these
+paths; adding rollout cores alone cannot remove the learner's cost.
+
+The existing CPU training benchmark accepts `--parallel-ppo` to exercise this
+mode. Compare the same checkpoint, seeds, workload and thread count with and
+without the flag. These experiments preserve games, PPO epochs/minibatches,
+rewards, labels, and rehearsal rather than skipping learning work.
+The cProfile option profiles its calling thread: use the sequential mode to
+inspect the specialist computation, since concurrent worker internals do not
+appear in the coordinator's profile.
+
+Validation excludes the pre-existing legacy `test_best_hand.py` (missing
+`best_hand` module) and `test_joker_scoring.py` (`Rank.NONE` incompatibility).
+The remaining suite also emits an existing `mss.mss` deprecation warning.

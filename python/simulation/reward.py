@@ -17,6 +17,9 @@ class RewardConfig:
     strong_hand_discard: float = 0.0
     ante1_completion: float | None = None
     joker_inventory: float = 0.0
+    blind_reward_ante: int | None = None
+    ante1_loss: float | None = None
+    ante2_loss: float | None = None
 
 
 ANTE1_REWARDS = RewardConfig(
@@ -40,6 +43,16 @@ ANTE2_REWARDS = replace(
     avoidable_discard=0.0,
     strong_hand_discard=0.0,
     joker_inventory=0.0,
+)
+
+
+ANTE4_REWARDS = replace(
+    ANTE2_REWARDS,
+    ante1_completion=None,
+    blind_reward_ante=4,
+    ante1_loss=-100.0,
+    ante2_loss=-75.0,
+    loss=-50.0,
 )
 
 
@@ -87,10 +100,18 @@ def transition_reward(
         return config.rejected_attempt
     kind = cleared_blind_kind(before, after, accepted)
     if bool(after["run.flags"][0]) and not bool(before["run.flags"][0]):
-        reward = config.loss
+        ante = int(before["run.counts"][0])
+        if ante <= 1 and config.ante1_loss is not None:
+            reward = config.ante1_loss
+        elif ante == 2 and config.ante2_loss is not None:
+            reward = config.ante2_loss
+        else:
+            reward = config.loss
     elif kind is not None:
         ante = int(before["run.counts"][0])
-        if config.ante1_completion is not None and ante <= 1:
+        if config.blind_reward_ante is not None and ante != config.blind_reward_ante:
+            reward = 0.0
+        elif config.ante1_completion is not None and ante <= 1:
             reward = config.ante1_completion if ante == 1 and kind == 2 else 0.0
         else:
             reward = (config.small_blind, config.big_blind, config.boss_blind)[kind]

@@ -9,7 +9,7 @@ use crate::core::pack::{
     random_shop_playing_card,
 };
 use chacha20::ChaCha12Rng;
-use rand::prelude::{IndexedRandom, RngExt};
+use rand::prelude::{IndexedRandom, IteratorRandom, RngExt};
 
 pub(crate) const DEFAULT_REROLL_COST: u16 = 5;
 pub(crate) const SPECTRAL_CONSUMABLE_PRICE: u16 = 4;
@@ -345,7 +345,12 @@ pub(crate) fn random_base_item(kind: ShopOfferKind, state: &mut GameState) -> Sh
             let spectral = available_spectral_cards(state)
                 .choose(&mut state.rng)
                 .copied()
-                .or_else(|| Spectral::ALL.choose(&mut state.rng).copied())
+                .or_else(|| {
+                    Spectral::ALL
+                        .into_iter()
+                        .filter(|spectral| !spectral.is_pack_only())
+                        .choose(&mut state.rng)
+                })
                 .expect("the Spectral table must not be empty");
             ShopItem::Consumable {
                 consumable: Consumable::Spectral(spectral),
@@ -423,7 +428,7 @@ fn available_spectral_cards(state: &GameState) -> Vec<Spectral> {
     Spectral::ALL
         .iter()
         .copied()
-        .filter(|spectral| *spectral != Spectral::Soul)
+        .filter(|spectral| !spectral.is_pack_only())
         .filter(|spectral| {
             state.has_showman()
                 || !state

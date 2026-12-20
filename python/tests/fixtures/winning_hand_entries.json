@@ -4,7 +4,7 @@
   "splits": {
     "train": [
       {
-        "seed": 9200045,
+        "seed": 9300013,
         "deck": "Red",
         "stake": "White",
         "commands": [
@@ -19,42 +19,18 @@
             "source": null,
             "targets": null,
             "order": [
-              0,
-              5,
+              4,
               1,
               7,
-              6,
-              4,
               3,
-              2
-            ]
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              2,
-              4
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              4,
               0,
-              2,
               6,
-              7,
-              5,
-              3,
-              1
+              2,
+              5
             ]
           },
           {
-            "kind": 3,
+            "kind": 2,
             "source": null,
             "targets": [
               0,
@@ -66,18 +42,97 @@
             "order": null
           },
           {
-            "kind": 3,
+            "kind": 16,
             "source": null,
-            "targets": [
+            "targets": null,
+            "order": [
+              2,
               3,
-              4
-            ],
-            "order": null
+              5,
+              0,
+              7,
+              4,
+              1,
+              6
+            ]
           },
           {
             "kind": 3,
             "source": null,
             "targets": [
+              0,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              7,
+              2,
+              0,
+              1,
+              3,
+              5,
+              4,
+              6
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              4,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              0,
+              2,
+              1,
+              3,
+              4,
+              7,
+              6,
+              5
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              5,
+              6
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              2,
+              0,
+              1,
+              3,
+              4,
+              5,
+              6,
+              7
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              3,
               6,
               7
             ],
@@ -88,25 +143,79 @@
             "source": null,
             "targets": null,
             "order": [
-              6,
-              7,
-              0,
-              4,
-              5,
               1,
               2,
-              3
+              0,
+              5,
+              4,
+              7,
+              3,
+              6
             ]
           },
           {
             "kind": 2,
             "source": null,
             "targets": [
+              1,
+              2,
+              4,
+              6,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              7,
+              4,
               2,
               3,
-              4,
+              0,
+              5,
+              1,
+              6
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              0,
+              1,
+              3,
               5,
               7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              7,
+              0,
+              4,
+              3,
+              2,
+              5,
+              1,
+              6
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              0,
+              1,
+              4,
+              5,
+              6
             ],
             "order": null
           },
@@ -118,19 +227,7 @@
           },
           {
             "kind": 8,
-            "source": 0,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 7,
-            "source": 0,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 14,
-            "source": 0,
+            "source": 1,
             "targets": null,
             "order": null
           },
@@ -151,35 +248,23 @@
             "source": null,
             "targets": null,
             "order": [
-              5,
-              0,
               7,
-              6,
+              0,
               3,
+              2,
               4,
+              5,
               1,
-              2
+              6
             ]
           },
           {
             "kind": 3,
             "source": null,
             "targets": [
-              0,
               1,
-              2,
-              5,
-              6
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
+              3,
               4,
-              5,
               6,
               7
             ],
@@ -190,88 +275,76 @@
             "source": null,
             "targets": null,
             "order": [
+              2,
+              3,
+              1,
               7,
-              6,
+              5,
               0,
               4,
+              6
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              3,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              0,
+              1,
+              2,
+              3,
+              7,
+              5,
+              4,
+              6
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              2,
+              3,
+              4,
+              5,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
               1,
               5,
+              4,
+              7,
+              0,
               2,
+              6,
               3
             ]
           },
           {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              3,
-              5,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              4,
-              5,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              5,
-              6,
-              4,
-              1,
-              2,
-              0,
-              3,
-              7
-            ]
-          },
-          {
             "kind": 2,
             "source": null,
             "targets": [
-              0,
               1,
               2,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
               4,
-              6,
-              7,
-              3,
-              2,
-              1,
-              0,
-              5
-            ]
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              0,
-              1,
-              2,
-              7
+              5,
+              6
             ],
             "order": null
           },
@@ -282,8 +355,50 @@
             "order": null
           },
           {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              3,
+              6,
+              7,
+              2,
+              5,
+              0,
+              4,
+              1
+            ]
+          },
+          {
             "kind": 14,
             "source": 1,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 7,
+            "source": 0,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              5,
+              7,
+              6,
+              2,
+              0,
+              3,
+              4,
+              1
+            ]
+          },
+          {
+            "kind": 14,
+            "source": 2,
             "targets": null,
             "order": null
           },
@@ -294,11 +409,11 @@
             "order": null
           }
         ],
-        "observation_digest": "daecb12e569be9a731206e74d8c9f8ae60d6065f08f5c4fb06ed946d5176de84",
+        "observation_digest": "102fccdd4a33b6111fa5a6dd76fb6e5c0b66a69b26b6bd5d1039d763148d3021",
         "source_outcome": "win",
         "boss_id": 1,
         "joker_ids": [
-          101
+          8
         ],
         "deck_cards": 52,
         "consumables": 0,
@@ -307,9 +422,9 @@
           1,
           1,
           1,
-          2,
           1,
-          2,
+          1,
+          1,
           1,
           1,
           1,
@@ -319,7 +434,7 @@
         "enhanced_cards": 0
       },
       {
-        "seed": 9201889,
+        "seed": 9300017,
         "deck": "Red",
         "stake": "White",
         "commands": [
@@ -330,22 +445,50 @@
             "order": null
           },
           {
-            "kind": 3,
+            "kind": 16,
             "source": null,
-            "targets": [
-              0,
+            "targets": null,
+            "order": [
+              7,
               1,
+              2,
               3,
-              5,
-              6
-            ],
-            "order": null
+              4,
+              0,
+              6,
+              5
+            ]
           },
           {
             "kind": 3,
             "source": null,
             "targets": [
+              2,
+              4,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              0,
               1,
+              2,
+              5,
+              4,
+              3,
+              7,
+              6
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              0,
               2,
               3,
               4,
@@ -354,104 +497,28 @@
             "order": null
           },
           {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              1,
-              3,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              1,
-              2,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
             "kind": 16,
             "source": null,
             "targets": null,
             "order": [
-              2,
+              7,
               0,
-              3,
               1,
-              6,
               5,
               4,
-              7
-            ]
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              0,
-              2,
               3,
-              5,
+              2,
               6
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              5,
-              6,
-              3,
-              0,
-              2,
-              7,
-              1,
-              4
             ]
           },
           {
-            "kind": 2,
+            "kind": 3,
             "source": null,
             "targets": [
-              0,
-              1,
               2,
+              4,
               5,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              3,
               6,
-              7,
-              5,
-              2,
-              0,
-              1,
-              4
-            ]
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              0,
-              1,
               7
             ],
             "order": null
@@ -462,23 +529,75 @@
             "targets": null,
             "order": [
               0,
-              5,
+              1,
+              4,
               6,
+              3,
+              2,
+              7,
+              5
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              0,
+              2,
+              4,
+              6,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              3,
+              2,
+              0,
+              5,
+              1,
+              6,
+              4,
+              7
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
+              3,
+              6,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              5,
               4,
               2,
               3,
+              7,
+              0,
               1,
-              7
+              6
             ]
           },
           {
             "kind": 2,
             "source": null,
             "targets": [
-              0,
               1,
-              2,
               3,
+              4,
+              5,
               6
             ],
             "order": null
@@ -491,151 +610,6 @@
           },
           {
             "kind": 8,
-            "source": 1,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 12,
-            "source": null,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 0,
-            "source": 1,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              1,
-              2,
-              4,
-              6
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              1,
-              0,
-              3,
-              6,
-              7,
-              2,
-              5,
-              4
-            ]
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              2,
-              3,
-              5,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              1,
-              2,
-              4,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              1,
-              2,
-              4,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              7,
-              5,
-              0,
-              6,
-              1,
-              2,
-              3,
-              4
-            ]
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              1,
-              2,
-              3,
-              4,
-              5
-            ],
-            "order": null
-          },
-          {
-            "kind": 4,
-            "source": 1,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 4,
-            "source": 0,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 15,
-            "source": null,
-            "targets": null,
-            "order": [
-              2,
-              0,
-              1
-            ]
-          },
-          {
-            "kind": 10,
-            "source": 1,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 15,
-            "source": null,
-            "targets": null,
-            "order": [
-              1,
-              0
-            ]
-          },
-          {
-            "kind": 10,
             "source": 0,
             "targets": null,
             "order": null
@@ -653,18 +627,65 @@
             "order": null
           },
           {
-            "kind": 15,
+            "kind": 12,
+            "source": null,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 0,
+            "source": 1,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 16,
             "source": null,
             "targets": null,
             "order": [
+              2,
+              5,
+              7,
+              4,
               1,
-              0
+              6,
+              0,
+              3
             ]
           },
           {
-            "kind": 10,
-            "source": 0,
+            "kind": 2,
+            "source": null,
+            "targets": [
+              0,
+              3,
+              4
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
             "targets": null,
+            "order": [
+              7,
+              0,
+              2,
+              3,
+              5,
+              1,
+              6,
+              4
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              1,
+              3,
+              6
+            ],
             "order": null
           },
           {
@@ -674,14 +695,8 @@
             "order": null
           },
           {
-            "kind": 8,
-            "source": 0,
-            "targets": null,
-            "order": null
-          },
-          {
-            "kind": 10,
-            "source": 0,
+            "kind": 14,
+            "source": 2,
             "targets": null,
             "order": null
           },
@@ -692,19 +707,21 @@
             "order": null
           }
         ],
-        "observation_digest": "7aa1bcff50fc5377c9163764ac6068858d53226bef58035e2e186fa0a29bae48",
+        "observation_digest": "4cd0f672a9a04e3a88444983c93e768896550f9b50503c9aae43035b563f695b",
         "source_outcome": "loss",
         "boss_id": 9,
-        "joker_ids": [],
-        "deck_cards": 53,
+        "joker_ids": [
+          16
+        ],
+        "deck_cards": 52,
         "consumables": 0,
         "hand_levels": [
           1,
           1,
+          2,
           1,
           1,
-          1,
-          1,
+          2,
           1,
           1,
           1,
@@ -717,7 +734,7 @@
     ],
     "evaluation": [
       {
-        "seed": 9201805,
+        "seed": 9300000,
         "deck": "Red",
         "stake": "White",
         "commands": [
@@ -728,12 +745,24 @@
             "order": null
           },
           {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              7,
+              3,
+              2,
+              1,
+              0,
+              6,
+              5,
+              4
+            ]
+          },
+          {
             "kind": 3,
             "source": null,
             "targets": [
-              1,
-              2,
-              3,
               6,
               7
             ],
@@ -744,12 +773,39 @@
             "source": null,
             "targets": null,
             "order": [
+              1,
               0,
+              5,
+              6,
+              2,
+              7,
+              4,
+              3
+            ]
+          },
+          {
+            "kind": 2,
+            "source": null,
+            "targets": [
+              1,
+              2,
+              4,
+              5,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              0,
+              3,
+              6,
               4,
               1,
               5,
-              3,
-              6,
               7,
               2
             ]
@@ -758,11 +814,9 @@
             "kind": 3,
             "source": null,
             "targets": [
-              0,
-              1,
-              4,
-              5,
-              6
+              3,
+              6,
+              7
             ],
             "order": null
           },
@@ -771,13 +825,37 @@
             "source": null,
             "targets": null,
             "order": [
+              2,
+              0,
               5,
+              3,
               4,
               1,
-              0,
-              6,
-              3,
+              7,
+              6
+            ]
+          },
+          {
+            "kind": 3,
+            "source": null,
+            "targets": [
               2,
+              7
+            ],
+            "order": null
+          },
+          {
+            "kind": 16,
+            "source": null,
+            "targets": null,
+            "order": [
+              0,
+              1,
+              4,
+              2,
+              3,
+              5,
+              6,
               7
             ]
           },
@@ -785,20 +863,7 @@
             "kind": 3,
             "source": null,
             "targets": [
-              0,
-              1,
-              4,
-              5
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              4,
-              5,
-              6,
+              3,
               7
             ],
             "order": null
@@ -808,13 +873,13 @@
             "source": null,
             "targets": null,
             "order": [
-              6,
-              4,
               0,
-              2,
-              5,
-              3,
               1,
+              5,
+              2,
+              6,
+              3,
+              4,
               7
             ]
           },
@@ -822,7 +887,7 @@
             "kind": 2,
             "source": null,
             "targets": [
-              2,
+              0,
               3,
               4,
               5,
@@ -832,7 +897,7 @@
           },
           {
             "kind": 7,
-            "source": 0,
+            "source": 1,
             "targets": null,
             "order": null
           },
@@ -843,13 +908,19 @@
             "order": null
           },
           {
+            "kind": 10,
+            "source": 0,
+            "targets": null,
+            "order": null
+          },
+          {
             "kind": 7,
             "source": 0,
             "targets": null,
             "order": null
           },
           {
-            "kind": 14,
+            "kind": 8,
             "source": 1,
             "targets": null,
             "order": null
@@ -872,157 +943,66 @@
             "targets": null,
             "order": [
               3,
-              5,
-              0,
-              1,
               2,
-              7,
-              4,
-              6
-            ]
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              0,
-              2,
-              4,
-              5,
-              6
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
-              2,
-              3,
-              4,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              6,
-              3,
-              2,
-              1,
-              0,
-              4,
-              5,
-              7
-            ]
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
               0,
               1,
               5,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 3,
-            "source": null,
-            "targets": [
               4,
               6,
               7
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              7,
-              5,
-              4,
-              0,
-              3,
-              2,
-              1,
-              6
             ]
           },
           {
             "kind": 2,
             "source": null,
             "targets": [
-              1,
-              2,
-              3,
-              4,
-              5
-            ],
-            "order": null
-          },
-          {
-            "kind": 16,
-            "source": null,
-            "targets": null,
-            "order": [
-              6,
-              2,
-              7,
-              3,
               0,
-              5,
               1,
+              2,
+              3,
               4
+            ],
+            "order": null
+          },
+          {
+            "kind": 7,
+            "source": 1,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 8,
+            "source": 2,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 15,
+            "source": null,
+            "targets": null,
+            "order": [
+              1,
+              0
             ]
           },
           {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              1,
-              2,
-              3,
-              5,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              1,
-              3,
-              4,
-              5,
-              6
-            ],
-            "order": null
-          },
-          {
-            "kind": 2,
-            "source": null,
-            "targets": [
-              0,
-              4,
-              5,
-              6,
-              7
-            ],
-            "order": null
-          },
-          {
-            "kind": 4,
+            "kind": 7,
             "source": 0,
+            "targets": null,
+            "order": null
+          },
+          {
+            "kind": 15,
+            "source": null,
+            "targets": null,
+            "order": [
+              1,
+              0
+            ]
+          },
+          {
+            "kind": 14,
+            "source": 2,
             "targets": null,
             "order": null
           },
@@ -1040,14 +1020,23 @@
             "source": null,
             "targets": null,
             "order": null
+          },
+          {
+            "kind": 15,
+            "source": null,
+            "targets": null,
+            "order": [
+              1,
+              0
+            ]
           }
         ],
-        "observation_digest": "7cdb590cd2fcf70e8e529ef2abc755d5408ad64a922a16697b3268695e7386db",
-        "source_outcome": "loss",
-        "boss_id": 20,
+        "observation_digest": "3f9dc783df16506c6922f04d8db02db4eb2b4c6ff5217461d9b71e3fb52f4be1",
+        "source_outcome": "win",
+        "boss_id": 10,
         "joker_ids": [
-          3,
-          20
+          33,
+          123
         ],
         "deck_cards": 52,
         "consumables": 0,
@@ -1055,12 +1044,12 @@
           1,
           1,
           1,
+          1,
+          1,
+          1,
+          1,
+          1,
           2,
-          1,
-          1,
-          1,
-          1,
-          1,
           1,
           1,
           1

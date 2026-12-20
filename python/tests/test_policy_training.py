@@ -502,7 +502,9 @@ def test_chunked_ppo_update_matches_the_unchunked_update():
         # SGD keeps float noise in near-zero gradients from being amplified by Adam.
         optimizer = torch.optim.SGD(policy.parameters(), lr=config.learning_rate)
         torch.manual_seed(11)
-        metrics = update_specialist(policy, optimizer, *compute_gae(episodes, config.gamma, config.gae_lambda), config)
+        data = compute_gae(episodes, config.gamma, config.gae_lambda)
+        orders = [torch.randperm(len(data[0])) for _ in range(config.ppo_epochs)]
+        metrics = update_specialist(policy, optimizer, *data, config, orders)
         return policy, metrics
 
     unchunked, expected = update(ResourceLimits())

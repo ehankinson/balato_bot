@@ -55,6 +55,17 @@ def test_benchmark_rejects_invalid_workload():
         run_benchmark(seed=-1, model_config=ModelConfig(width=8, heads=2, depth=1))
 
 
+def test_benchmark_exercises_parallel_specialists_without_changing_workload():
+    options = dict(episodes=2, horizon=4, repeats=1, threads=1,
+                   model_config=ModelConfig(width=8, heads=2, depth=1))
+    sequential = run_benchmark(**options)
+    parallel = run_benchmark(**options, parallel_ppo=True)
+    assert parallel["workload"]["parallel_ppo"] is True
+    assert parallel["transition_count"] == sequential["transition_count"]
+    assert parallel["ppo_update_counts"] == sequential["ppo_update_counts"]
+    assert parallel["action_kind_counts"] == sequential["action_kind_counts"]
+
+
 def test_profile_is_separate_and_explicitly_labeled():
     report = run_benchmark(
         episodes=1,

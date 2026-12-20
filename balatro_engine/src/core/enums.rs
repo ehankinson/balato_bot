@@ -345,6 +345,10 @@ pub(crate) enum Spectral {
 }
 
 impl Spectral {
+    pub(crate) const fn is_pack_only(self) -> bool {
+        matches!(self, Self::Soul | Self::BlackHole)
+    }
+
     pub(crate) const ALL: [Spectral; 18] = [
         Spectral::Familiar,
         Spectral::Grim,

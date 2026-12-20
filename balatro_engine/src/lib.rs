@@ -242,6 +242,12 @@ mod balatro_engine {
         }
     }
 
+    /// Version of game rules affecting seeded trajectories and score labels.
+    #[pyfunction]
+    fn rules_version() -> u32 {
+        2
+    }
+
     #[pyfunction]
     fn generate_discard_table(
         total_cards: usize,

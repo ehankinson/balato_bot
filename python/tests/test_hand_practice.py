@@ -20,7 +20,7 @@ from simulation.hand_practice import (
 from simulation.hand_ranking import (
     CandidatePredictions,
     legal_hand_targets,
-    supervised_hand_loss,
+    score_prediction_loss,
 )
 from simulation.hand_ranking_data import (
     collect_questions,
@@ -162,22 +162,20 @@ def test_cache_roundtrip_and_cross_split_leak_are_rejected(tmp_path, questions):
         load_questions(p, metadata, FIXTURE)
 
 
-def test_loss_accepts_all_best_ties_and_teaches_nonwinning_scores():
+def test_score_loss_teaches_every_candidate_without_training_policy_preferences():
     logits = torch.tensor([1.0, -1.0, 2.0], requires_grad=True)
     pred = CandidatePredictions(
         logits, torch.tensor([0.0, 1.0, 2.0], requires_grad=True)
     )
-    loss, ranking, regression = supervised_hand_loss(pred, (100, 25, 100))
-    expected = torch.logsumexp(logits, 0) - torch.logsumexp(logits[[0, 2]], 0)
-    torch.testing.assert_close(ranking, expected)
+    loss = score_prediction_loss(pred, (100, 25, 100))
     loss.backward()
-    assert logits.grad[0] < 0 and logits.grad[2] < 0 and logits.grad[1] > 0
+    assert logits.grad is None
     assert pred.log_scores.grad.abs().min() > 0
     # A lower-scoring wrong candidate changes supervision even if the max stays put.
-    other = supervised_hand_loss(pred, (100, 75, 100))[2]
-    assert float(other.detach()) != float(regression.detach())
+    other = score_prediction_loss(pred, (100, 75, 100))
+    assert float(other.detach()) != float(loss.detach())
     tied = CandidatePredictions(torch.tensor([3.0, -2.0]), torch.zeros(2))
-    assert float(supervised_hand_loss(tied, (0, 0))[1]) == 0
+    assert float(score_prediction_loss(tied, (0, 0))) == 0
 
 
 def test_candidate_predictions_use_no_labels_and_selection_never_calls_oracle(
@@ -202,6 +200,39 @@ def test_candidate_predictions_use_no_labels_and_selection_never_calls_oracle(
     assert_same(game.observe(), before)
 
 
+def test_score_recognition_can_disagree_with_the_hand_actually_played(setup, questions, monkeypatch):
+    from simulation.decoder import decode_action
+
+    model, _ = setup
+    game = BossDataset(FIXTURE).game(0, "train")
+    from simulation.hand_ranking_data import question_from_game
+    question = question_from_game(game, 0, 0)
+
+    def predictions(encoded, candidates, slots=None):
+        result = []
+        for selections in candidates:
+            logits = encoded.state.new_zeros(len(selections))
+            scores = encoded.state.new_zeros(len(selections))
+            logits[0] = 10
+            scores[1] = math.log1p(100)
+            result.append(CandidatePredictions(logits, scores))
+        return result
+
+    monkeypatch.setattr(model.hand_head, "forward", predictions)
+    with torch.no_grad():
+        model.action_head.weight.zero_()
+        model.action_head.bias.fill_(-1000)
+        model.action_head.bias[2] = 1000
+    query = model.predict_best_hand(question.observation, question.targets)
+    assert query.targets == question.targets[1]
+    assert model.choose(question.observation, question.targets).targets == question.targets[0]
+    decoded = decode_action(model, model([question.observation]), game, question.observation, stochastic=False)
+    assert decoded.trace.command.targets == question.targets[0]
+    labels = (10, 100) + (0,) * (len(question.targets) - 2)
+    grade = evaluate_practice(model, [replace(question, scores=labels)])
+    assert grade["accuracy"] == 1 and grade["policy_best_hand_rate"] == 0
+
+
 def test_supervised_updates_improve_loss_and_leave_unused_policy_heads_unchanged(
     setup, questions
 ):
@@ -212,7 +243,7 @@ def test_supervised_updates_improve_loss_and_leave_unused_policy_heads_unchanged
     def loss():
         pred = model.rank_hands([q.observation for q in qs], [q.targets for q in qs])
         return sum(
-            float(supervised_hand_loss(p, q.scores)[0].detach())
+            float(score_prediction_loss(p, q.scores).detach())
             for p, q in zip(pred, qs)
         )
 
@@ -235,7 +266,7 @@ def test_evaluation_is_single_choice_tie_aware_and_restores_model_mode(
 ):
     model, _ = setup
     q = questions[0]["evaluation"][0]
-    chosen = model.choose(q.observation, q.targets).targets
+    chosen = model.predict_best_hand(q.observation, q.targets).targets
     index = q.targets.index(chosen)
     scores = tuple(
         50 if i == index or i == (index + 1) % len(q.targets) else 25
@@ -261,7 +292,6 @@ def test_minibatch_chunking_preserves_loss_and_parameter_updates(setup, question
     # cancellation errors in the ranking bias, whose true gradient is zero.
     ma = update_practice(a, SGD(a.parameters(), lr=1e-4), qs)
     mb = update_practice(b, SGD(b.parameters(), lr=1e-4), qs)
-    assert ma["ranking_loss"] == pytest.approx(mb["ranking_loss"], rel=1e-5)
     assert ma["score_loss"] == pytest.approx(mb["score_loss"], rel=1e-5)
     for k, v in a.state_dict().items():
         torch.testing.assert_close(v, b.state_dict()[k], atol=2e-5, rtol=2e-4)
@@ -286,7 +316,7 @@ def test_training_saves_new_format_and_preserves_source(setup):
     assert Path(config.source_checkpoint).read_bytes() == original
     assert Path(config.checkpoint_path).with_name("ranker.best.pt").exists()
     metadata = json.loads(Path(config.checkpoint_path).with_suffix(".json").read_text())
-    assert metadata["selection"] == "best_hand_accuracy_then_score_quality"
+    assert metadata["selection"] == "score_prediction_accuracy_then_score_quality"
     with pytest.raises(FileExistsError):
         train_hand_practice(config)
     with pytest.raises(ValueError, match="hand-practice"):
@@ -418,6 +448,8 @@ def test_nan_predictions_are_not_reported_as_valid_accuracy(setup, questions):
         evaluate_practice(model, [q])
     with pytest.raises(FloatingPointError, match="non-finite"):
         model.choose(q.observation, q.targets)
+    with pytest.raises(FloatingPointError, match="non-finite"):
+        update_practice(model, Adam(model.parameters(), lr=1e-4), [q])
 
 
 def test_interrupted_update_saves_no_stale_grade_and_preserves_source(
@@ -513,7 +545,7 @@ def test_a_single_question_can_be_learned_to_an_exact_best_choice(setup, questio
     optimizer = Adam(model.parameters(), lr=3e-3)
     for _ in range(80):
         update_practice(model, optimizer, [q])
-    chosen = model.choose(q.observation, q.targets)
+    chosen = model.predict_best_hand(q.observation, q.targets)
     assert q.scores[q.targets.index(chosen.targets)] == max(q.scores)
 
 

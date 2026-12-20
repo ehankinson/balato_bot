@@ -161,6 +161,9 @@ def test_ante_one_rewards_are_only_clears_and_death():
         "missed_winning_play": 0.0,
         "strong_hand_discard": 0.0,
         "ante1_completion": None,
+        "blind_reward_ante": None,
+        "ante1_loss": None,
+        "ante2_loss": None,
         "joker_inventory": 0.0,
     }
     game = engine.new(7)

@@ -152,10 +152,10 @@ def format_iteration_summary(iteration, summary):
     )
 
 
-def write_evaluation_metrics(writer, iteration, evaluation):
+def write_evaluation_metrics(writer, iteration, evaluation, *, group="evaluation"):
     for name, value in asdict(evaluation).items():
-        writer.add_scalar(f"evaluation/{name}", value, iteration)
-    writer.add_scalar("evaluation/win_rate", evaluation.win_rate, iteration)
+        writer.add_scalar(f"{group}/{name}", value, iteration)
+    writer.add_scalar(f"{group}/win_rate", evaluation.win_rate, iteration)
     writer.flush()
 
 

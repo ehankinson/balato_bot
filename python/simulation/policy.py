@@ -218,7 +218,14 @@ class GamePolicy(nn.Module):
         return self.choose_batch([observation], [candidates])[0]
 
     def choose_batch(self, observations, candidates):
-        """Deterministic best-hand evaluation of this same policy, without an oracle."""
+        """Choose policy-preferred plays, which may trade immediate score for strategy."""
+        return self._hand_choices(observations, candidates, score_prediction=False)
+
+    def predict_best_hand(self, observation, candidates):
+        """Answer which candidate is predicted to score highest, without an oracle."""
+        return self._hand_choices([observation], [candidates], score_prediction=True)[0]
+
+    def _hand_choices(self, observations, candidates, *, score_prediction):
         from simulation.hand_ranking import HandPrediction
 
         if not observations or len(observations) != len(candidates):
@@ -236,7 +243,10 @@ class GamePolicy(nn.Module):
                         predictions, candidates[start:stop]
                     ):
                         prediction.check_finite()
-                        index = int(prediction.logits.argmax())
+                        preference = (
+                            prediction.log_scores if score_prediction else prediction.logits
+                        )
+                        index = int(preference.argmax())
                         score = max(
                             0.0,
                             math.expm1(

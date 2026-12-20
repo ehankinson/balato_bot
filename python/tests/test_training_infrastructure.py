@@ -56,6 +56,9 @@ def test_default_objective_is_undiscounted_without_an_accepted_action_cost(
         "missed_winning_play": -15.0,
         "strong_hand_discard": 0.0,
         "ante1_completion": None,
+        "blind_reward_ante": None,
+        "ante1_loss": None,
+        "ante2_loss": None,
         "joker_inventory": 0.0,
     }
 
@@ -103,11 +106,21 @@ def test_endless_setting_is_read_from_environment(monkeypatch, raw, expected):
         {"gamma": 2},
         {"seed": -1},
         {"stake": "fake"},
+        {"value_loss_coefficient": -1},
+        {"value_loss_coefficient": float("nan")},
+        {"value_loss_coefficient": float("inf")},
     ],
 )
 def test_invalid_training_configuration_is_rejected(options):
     with pytest.raises(ValueError):
         TrainingConfig(**options)
+
+
+def test_value_loss_weight_defaults_and_environment(monkeypatch):
+    monkeypatch.delenv("BALATRO_VALUE_LOSS_COEFFICIENT", raising=False)
+    assert TrainingConfig.from_env().value_loss_coefficient == 0.5
+    monkeypatch.setenv("BALATRO_VALUE_LOSS_COEFFICIENT", "0.0005")
+    assert TrainingConfig.from_env().value_loss_coefficient == 0.0005
 
 
 def test_checkpoint_round_trip_saves_the_entire_joint_model_and_configuration(tmp_path):
@@ -813,6 +826,7 @@ def timed_trainer(monkeypatch):
         *,
         best_evaluation=None,
         hand_rehearsal_state=None,
+        evaluation_success_streak=0,
     ):
         stage("save", 7.0)
         saves.append((completed, model.weight.item(), evaluation))

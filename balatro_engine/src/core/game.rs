@@ -968,6 +968,7 @@ impl GameState {
                             }
                             GeneratedConsumable::Spectral => Spectral::ALL
                                 .into_iter()
+                                .filter(|spectral| !spectral.is_pack_only())
                                 .map(Consumable::Spectral)
                                 .collect(),
                         };

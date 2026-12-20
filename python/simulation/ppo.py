@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
@@ -53,20 +54,35 @@ def update_policy(model, optimizer, episodes, config):
     transitions, returns, advantages = compute_gae(
         episodes, config.gamma, config.gae_lambda
     )
-    totals = torch.zeros(3)
-    counts = {}
+    jobs = []
     for role in ROLES:
         slots = [
             i for i, transition in enumerate(transitions)
             if decision_owner(transition.observation) == role
         ]
         if not slots:
-            counts[role] = 0
             continue
-        metrics = update_specialist(
+        # Generate all permutations in role order on the main thread. Worker
+        # scheduling must not alter minibatches or consume the shared RNG.
+        orders = [torch.randperm(len(slots)) for _ in range(config.ppo_epochs)]
+        jobs.append((role, slots, orders))
+
+    def update(role, slots, orders):
+        return update_specialist(
             model.policies[role], optimizer[role],
             [transitions[i] for i in slots], returns[slots], advantages[slots], config,
+            orders,
         )
+
+    if config.parallel_ppo and len(jobs) > 1:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [pool.submit(update, *job) for job in jobs]
+            metrics_by_role = [future.result() for future in futures]
+    else:
+        metrics_by_role = [update(*job) for job in jobs]
+    totals = torch.zeros(3)
+    counts = dict.fromkeys(ROLES, 0)
+    for (role, _, _), metrics in zip(jobs, metrics_by_role):
         counts[role] = metrics.update_count
         totals += torch.tensor([
             metrics.policy_loss, metrics.value_loss, metrics.entropy
@@ -77,7 +93,9 @@ def update_policy(model, optimizer, episodes, config):
     )
 
 
-def update_specialist(model, optimizer, transitions, returns, advantages, config):
+def update_specialist(
+    model, optimizer, transitions, returns, advantages, config, epoch_orders
+):
     """Optimize one policy against its part of the already-computed team targets."""
     device = next(model.parameters()).device
     returns, advantages = returns.to(device), advantages.to(device)
@@ -87,8 +105,8 @@ def update_specialist(model, optimizer, transitions, returns, advantages, config
     totals = torch.zeros(3)
     updates = 0
     model.train()
-    for _ in range(config.ppo_epochs):
-        for indices in torch.randperm(len(transitions)).split(config.minibatch_size):
+    for permutation in epoch_orders:
+        for indices in permutation.split(config.minibatch_size):
             selected = [transitions[index] for index in indices.tolist()]
             observations = [transition.observation for transition in selected]
             idx = indices.to(device)
@@ -115,7 +133,7 @@ def update_specialist(model, optimizer, transitions, returns, advantages, config
                 value_loss = (output.value - returns[chunk_idx]).square().mean()
                 loss = (
                     policy_loss
-                    + 0.5 * value_loss
+                    + config.value_loss_coefficient * value_loss
                     - config.entropy_coefficient * entropy.mean()
                 )
                 if not torch.isfinite(loss):

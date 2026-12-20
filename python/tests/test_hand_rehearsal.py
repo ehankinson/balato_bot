@@ -537,7 +537,7 @@ def test_heldout_hands_are_measured_and_never_passed_to_training(
     assert metrics["heldout_questions"] == 2 and metrics["heldout_boss_entries"] == 1
     assert 0 <= metrics["heldout_accuracy_after"] <= 1
     text = format_rehearsal_summary(25, metrics)
-    assert "Practice sample:" in text and "Held-out best hand:" in text
+    assert "Practice sample:" in text and "Held-out score recognition:" in text
     assert "Buffer best hand:" not in text
 
 
@@ -553,13 +553,14 @@ def test_perfect_practice_is_not_reported_as_perfect_heldout(
         return {
             "accuracy": 1.0 if training else 0.25,
             "score_quality": 1.0 if training else 0.5,
+            "policy_best_hand_rate": 0.5,
         }
 
     monkeypatch.setattr(module, "evaluate_practice", grade)
     metrics = rehearsal.run(model, 25)
     text = format_rehearsal_summary(25, metrics)
     assert "Practice sample: 100.0% -> 100.0%" in text
-    assert "Held-out best hand: 25.0% -> 25.0%" in text
+    assert "Held-out score recognition: 25.0% -> 25.0%" in text
 
 
 def test_training_sources_cannot_enter_holdout_or_ppo(config, model):
@@ -609,7 +610,7 @@ def test_large_fifo_queue_and_old_checkpoint_migration(config, model):
     expanded.entries.extend(replace(entry, seed=i) for i in range(2501))
     assert len(expanded.entries) == 2500
     assert expanded.entries[0].seed == 1 and expanded.entries[-1].seed == 2500
-    assert expanded.state_dict()["version"] == 2 and not expanded.heldout_entries
+    assert expanded.state_dict()["version"] == 3 and not expanded.heldout_entries
 
 
 def test_sampling_visits_large_pool_without_materializing_all_labels(
@@ -646,7 +647,50 @@ def test_empty_heldout_is_unavailable_not_zero_accuracy(config, model):
     rehearsal.capture([episode], [record["seed"]], ["Red"], ["White"])
     metrics = rehearsal.run(model, 25)
     assert "heldout_accuracy_after" not in metrics
-    assert "Held-out best hand: unavailable" in format_rehearsal_summary(25, metrics)
+    assert "Held-out score recognition: unavailable" in format_rehearsal_summary(25, metrics)
+
+
+def test_rehearsal_follows_policy_play_to_the_next_draw(config, model):
+    episode, record, env = recorded_episode()
+    before = env.game.observe()
+    command = Command(2, targets=(0,))
+    result = env.step(command)
+    assert result.accepted and not result.terminated
+    step = replace(
+        episode.transitions[-1], observation=before,
+        next_observation=result.observation, trace=ActionTrace(command, (), True),
+        reward=result.reward, terminated=result.terminated, truncated=result.truncated,
+    )
+    episode = replace(episode, transitions=(*episode.transitions, step))
+    rehearsal = HandRehearsal(model, config)
+    rehearsal.capture([episode], [record["seed"]], ["Red"], ["White"])
+    questions, skipped = rehearsal.entries[0].questions()
+    assert skipped == 0 and len(questions) == 3
+    np.testing.assert_array_equal(questions[-1].observation["hand.cat"], result.observation["hand.cat"])
+    assert int(questions[-1].observation["blind.counts"][0]) == int(before["blind.counts"][0]) - 1
+
+
+def test_old_ranking_optimizer_is_reset_but_model_and_replay_survive(config, model):
+    episode, record, _ = recorded_episode()
+    old = HandRehearsal(model, config)
+    old.capture([episode], [record["seed"]], ["Red"], ["White"])
+    # Simulate momentum from the previous objective on the action-output row.
+    model.hand_head.head[-1].weight.sum().backward()
+    old.optimizer.step()
+    state = old.state_dict()
+    state["version"] = 2
+    assert state["optimizer_state_dict"]["state"]
+    weights = {k: v.clone() for k, v in model.state_dict().items()}
+    restored = HandRehearsal(model, replace(config, resume_optimizer=True), state)
+    assert not restored.optimizer.state
+    assert restored.entries[0] == old.entries[0]
+    for key, value in weights.items():
+        torch.testing.assert_close(model.state_dict()[key], value, rtol=0, atol=0)
+    actor_row = model.hand_head.head[-1].weight[0].detach().clone()
+    restored.run(model, 25)
+    torch.testing.assert_close(model.hand_head.head[-1].weight[0], actor_row, rtol=0, atol=0)
+    resumed = HandRehearsal(model, replace(config, resume_optimizer=True), restored.state_dict())
+    assert resumed.optimizer.state and resumed.state_dict()["version"] == 3
 
 
 def test_trainer_rejects_training_seed_overlap_with_evaluation(config):
@@ -811,3 +855,26 @@ def test_new_ante_target_refreshes_holdout_and_preserves_training_replay(config,
     assert saved["hand_rehearsal"]["heldout_entries"] == []
     assert saved["hand_rehearsal"]["entries"] == rehearsal.state_dict()["entries"]
     assert Path(source.checkpoint_path).read_bytes() == original
+
+
+def test_rehearsal_learning_rate_on_creation_and_resume(config, model, monkeypatch):
+    monkeypatch.setenv("BALATRO_HAND_REHEARSAL_LEARNING_RATE", "0.0001")
+    rate = TrainingConfig.from_env().hand_rehearsal_learning_rate
+    assert rate == 0.0001
+    config = replace(config, learning_rate=0.0003, hand_rehearsal_learning_rate=rate)
+    initial = HandRehearsal(model, config)
+    assert initial.optimizer.param_groups[0]["lr"] == 0.0001
+    state = initial.state_dict()
+    state["optimizer_state_dict"]["param_groups"][0]["lr"] = 0.0005
+    resumed = HandRehearsal(model, replace(config, resume_optimizer=True), state)
+    assert resumed.optimizer.param_groups[0]["lr"] == 0.0001
+    monkeypatch.setenv("BALATRO_HAND_REHEARSAL_LEARNING_RATE", "")
+    assert TrainingConfig.from_env().hand_rehearsal_learning_rate is None
+    shared = HandRehearsal(model, replace(config, hand_rehearsal_learning_rate=None))
+    assert shared.optimizer.param_groups[0]["lr"] == 0.0003
+
+
+@pytest.mark.parametrize("rate", [0, -0.01, float("nan"), float("inf")])
+def test_invalid_rehearsal_learning_rate(rate):
+    with pytest.raises(ValueError, match="hand_rehearsal_learning_rate"):
+        TrainingConfig(hand_rehearsal_learning_rate=rate)

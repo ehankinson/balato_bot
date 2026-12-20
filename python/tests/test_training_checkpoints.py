@@ -47,6 +47,60 @@ def grade(wins):
     return EvaluationMetrics(4, 0, 2, 4 - wins, 0, 0)
 
 
+@pytest.mark.parametrize("old_version", [None, 1])
+def test_changed_game_rules_keep_weights_and_ppo_but_clear_replays_and_grades(run, old_version):
+    import balatro_engine as engine
+
+    sum(p.sum() for p in run.model.policies["blind"].parameters()).backward()
+    run.optimizer["blind"].step()
+    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True,
+                     hand_rehearsal_state={"old": "incompatible history"})
+    path = Path(run.config.checkpoint_path)
+    payload = torch.load(path, weights_only=True)
+    assert payload["game_rules_version"] == engine.rules_version()
+    if old_version is None:
+        payload.pop("game_rules_version")
+    else:
+        payload["game_rules_version"] = old_version
+    torch.save(payload, path)
+    model = PairedPolicy(run.model.config, run.model.limits)
+    optimizers = policy_optimizers(model, 1e-3)
+    state = load_checkpoint(path, model, optimizers, True)
+    assert state.iterations_completed == 19
+    assert state.hand_rehearsal_state is None
+    assert state.evaluation is None and state.best_evaluation is None
+    for key, expected in run.model.state_dict().items():
+        torch.testing.assert_close(model.state_dict()[key], expected, rtol=0, atol=0)
+    assert optimizers["blind"].state
+    for key, expected in run.optimizer["blind"].state_dict()["state"].items():
+        for field, value in expected.items():
+            torch.testing.assert_close(optimizers["blind"].state_dict()["state"][key][field], value)
+
+
+def test_matching_game_rules_retain_rehearsal_and_evaluation(run):
+    rehearsal = {"version": 3, "entries": ["current rules"]}
+    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True,
+                     hand_rehearsal_state=rehearsal)
+    state = load_checkpoint(run.config.checkpoint_path, run.model)
+    assert state.hand_rehearsal_state == rehearsal
+    assert state.evaluation == grade(3) and state.best_evaluation == grade(3)
+
+
+def test_old_rules_best_is_archived_and_does_not_block_new_baseline(run):
+    run.history.save(run.model, run.optimizer, 19, grade(4), freshly_evaluated=True)
+    old = torch.load(run.history.best_path, weights_only=True)
+    old.pop("game_rules_version")
+    torch.save(old, run.history.best_path)
+    data = run.history.best_path.read_bytes()
+    history = CheckpointHistory(run.config, grade(4))
+    assert history.best_evaluation is None
+    archive = run.root / "checkpoints/policy.rules_1.iter_000019.best.pt"
+    assert archive.read_bytes() == data
+    history.save(run.model, run.optimizer, 20, grade(1), freshly_evaluated=True)
+    assert load_checkpoint(history.best_path, run.model).evaluation == grade(1)
+    assert archive.read_bytes() == data
+
+
 def set_weight(run, value):
     with torch.no_grad():
         run.model.policies["shop"].action_head.bias.fill_(value)

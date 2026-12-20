@@ -499,10 +499,12 @@ def test_specialist_ppo_update_matches_scalar_replay(monkeypatch):
     monkeypatch.setattr(ppo, "evaluate_actions", scalar_evaluate_actions)
     torch.manual_seed(777)
     targets = ppo.compute_gae([episode], config.gamma, config.gae_lambda)
-    scalar_metrics = ppo.update_specialist(reference, scalar_optimizer, *targets, config)
+    orders = [torch.randperm(len(targets[0])) for _ in range(config.ppo_epochs)]
+    scalar_metrics = ppo.update_specialist(reference, scalar_optimizer, *targets, config, orders)
     monkeypatch.undo()
     torch.manual_seed(777)
-    batch_metrics = ppo.update_specialist(batched, batch_optimizer, *targets, config)
+    orders = [torch.randperm(len(targets[0])) for _ in range(config.ppo_epochs)]
+    batch_metrics = ppo.update_specialist(batched, batch_optimizer, *targets, config, orders)
     for key in ("policy_loss", "value_loss", "entropy"):
         assert getattr(batch_metrics, key) == pytest.approx(
             getattr(scalar_metrics, key), abs=3e-6, rel=3e-5
