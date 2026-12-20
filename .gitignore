@@ -13,3 +13,10 @@ tmp/
 .env.*
 !.env.example
 /balatro_engine/benchmarks/ppo_*.json
+
+# Generated builds, local policy snapshots, render previews and timing reports
+target/
+/python/*.pt
+/python/img.png
+/python/tests/best_hand_performance/
+/balatro_engine/benchmarks/*.json
