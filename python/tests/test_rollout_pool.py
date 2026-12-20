@@ -142,3 +142,26 @@ def test_small_blind_mode_reaches_worker_rollouts(workers):
         assert not any(
             t.trace.command.kind in {0, 1, 4, 7, 12} for t in episode.transitions
         )
+
+
+@pytest.mark.parametrize("randomize", [True, False])
+def test_worker_evaluation_matches_serial_across_uneven_batches(randomize):
+    from simulation.training_evaluation import evaluate_model
+
+    torch.manual_seed(71)
+    model = PairedPolicy(ModelConfig(16, 2, 1, use_hand_head=True)).eval()
+    options = dict(
+        episodes=7, seed=100, horizon=8, batch_size=3,
+        randomize_seeds=randomize, stop_after_ante=4
+    )
+    serial_entries = []
+    worker_entries = []
+    serial = evaluate_model(model, holdout_callback=serial_entries.extend, **options)
+    with RolloutPool(2, model.config, model.limits) as pool:
+        parallel = evaluate_model(
+            model, pool=pool, holdout_callback=worker_entries.extend, **options
+        )
+        assert evaluate_model(model, pool=pool, **options) == parallel
+    assert serial == parallel
+    assert len(worker_entries) == 7
+    assert serial_entries == worker_entries

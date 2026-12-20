@@ -169,31 +169,27 @@ class HandRehearsal:
             added += len(entries)
         return added
 
-    def capture_evaluation(self, episodes):
+    def capture_evaluation(self, entries_by_game):
         """Freeze a distinct set from the trainer's configured evaluation games.
 
         Once a source game enters this set it is never replaced or trained on.
         Later evaluations only fill missing slots, without changing saved hands.
         """
-        if len(episodes) != self.config.evaluation_episodes:
+        if len(entries_by_game) != self.config.evaluation_episodes:
             raise ValueError("held-out episodes must match the configured evaluation")
         if len(self.heldout_entries) >= self.config.hand_rehearsal_holdout_capacity:
             return
         used = {e.seed for e in self.heldout_entries}
         trained = {e.seed for e in self.entries}
-        for index, episode in enumerate(episodes):
+        for index, entries in enumerate(entries_by_game):
             seed = self.config.evaluation_seed + index
             if seed in trained:
                 raise ValueError("a training source cannot become a held-out source")
             if seed in used:
                 continue
-            entries = BossReplayEntry.entries_from_episode(
-                episode,
-                seed,
-                self.config.decks[index % len(self.config.decks)],
-                self.config.stake,
-            )
             for entry in entries:
+                if entry.seed != seed:
+                    raise ValueError("held-out boss source does not match evaluation seed")
                 self.heldout_entries.append(entry)
                 self._heldout_questions = None
                 used.add(seed)

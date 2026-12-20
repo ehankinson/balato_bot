@@ -513,7 +513,9 @@ def heldout_rehearsal(model, config):
     )
     rehearsal = HandRehearsal(model, config)
     rehearsal.capture([training], [training_record["seed"]], ["Red"], ["White"])
-    rehearsal.capture_evaluation([evaluation])
+    rehearsal.capture_evaluation([BossReplayEntry.entries_from_episode(
+        evaluation, config.evaluation_seed, "Red", "White"
+    )])
     return rehearsal, config, training_record, evaluation_record
 
 
@@ -583,7 +585,9 @@ def test_heldout_set_is_fixed_and_survives_checkpoint_state(config, model):
     original_questions, _ = rehearsal._heldout_sample()
     # Re-evaluating the same source never swaps in different policy trajectories.
     episode, _, _ = recorded_episode(sample=1)
-    rehearsal.capture_evaluation([episode])
+    rehearsal.capture_evaluation([BossReplayEntry.entries_from_episode(
+        episode, config.evaluation_seed, "Red", "White"
+    )])
     assert [e.to_state() for e in rehearsal.heldout_entries] == original
     restored = HandRehearsal(
         model, replace(config, resume_optimizer=True), rehearsal.state_dict()
@@ -823,7 +827,7 @@ def test_ante_two_rehearsal_captures_each_boss_and_stops_at_its_end(config, mode
             stage, evaluation_seed=0, evaluation_episodes=1,
             hand_rehearsal_holdout_capacity=capacity,
         ))
-        holdout.capture_evaluation([episode])
+        holdout.capture_evaluation([entries])
         assert len(holdout.heldout_entries) == capacity
     from simulation.training_evaluation import evaluate_model
     monkeypatch.setattr("simulation.training_evaluation.collect_runs", lambda *a, **kw: [episode])

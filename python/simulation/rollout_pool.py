@@ -87,6 +87,15 @@ def _collect_shard(
     )
 
 
+def _evaluate_batch(state, seeds, decks, stake, horizon, capture, options):
+    from simulation.training_evaluation import evaluate_batch
+
+    _worker_policy.load_state_dict(state, strict=True)
+    return evaluate_batch(
+        _worker_policy, seeds, decks, stake, horizon, capture, options
+    )
+
+
 class RolloutPool:
     """Collect games across workers while returning episodes in game order.
 
@@ -119,6 +128,26 @@ class RolloutPool:
         if self._executor is not None:
             self._executor.shutdown(wait=True, cancel_futures=True)
             self._executor = None
+
+    def evaluation_batches(
+        self, model, seeds, decks, stake, horizon, batch_size, capture, options
+    ):
+        """Keep serial batch boundaries and seed order, returning compact outcomes."""
+        if self._executor is None:
+            raise RuntimeError("parallel evaluation requires an open worker pool")
+        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        futures = [
+            self._executor.submit(
+                _evaluate_batch, state, seeds[start:start + batch_size],
+                decks[start:start + batch_size], stake, horizon, capture, options,
+            )
+            for start in range(0, len(seeds), batch_size)
+        ]
+        try:
+            return [outcome for f in futures for outcome in f.result()]
+        finally:
+            for future in futures:
+                future.cancel()
 
     def collect(
         self,

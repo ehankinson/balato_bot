@@ -7,11 +7,11 @@ from pathlib import Path
 import torch
 
 import balatro_engine as engine
+from simulation.agent import ROLES, PairedPolicy
 from simulation.encoder import SCHEMA_VERSION, ResourceLimits
 from simulation.policy import ModelConfig
-from simulation.agent import PairedPolicy, ROLES
-from simulation.rollout import collect_runs
 from simulation.reward import cleared_blind_kind
+from simulation.rollout import collect_runs
 
 ARCHITECTURE = "paired_shop_blind_v1"
 
@@ -31,6 +31,47 @@ class EvaluationMetrics:
         return (self.episodes - self.losses - self.truncations) / self.episodes
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    ante_eight: bool
+    rounds: int
+    lost: bool
+    truncated: bool
+    rejected: int
+    ante_one: bool
+    bosses: tuple
+
+
+def evaluate_batch(model, seeds, decks, stake, horizon, capture, options):
+    """Summarize locally so large evaluation trajectories never cross processes."""
+    results = collect_runs(
+        model, seeds, [getattr(engine.Deck, deck) for deck in decks],
+        [getattr(engine.Stake, stake)] * len(seeds), horizon, len(seeds),
+        stochastic=False, **options,
+    )
+    outcomes = []
+    for result, seed, deck in zip(results, seeds, decks, strict=True):
+        bosses = ()
+        if capture:
+            from simulation.hand_rehearsal import BossReplayEntry
+
+            bosses = BossReplayEntry.entries_from_episode(result, seed, deck, stake)
+        outcomes.append(_Outcome(
+            result.ante_eight_cleared,
+            int(result.final_observation["run.counts"][1]),
+            result.end_reason == "loss",
+            result.transitions[-1].truncated,
+            sum(not t.accepted for t in result.transitions),
+            any(
+                int(t.observation["run.counts"][0]) == 1
+                and cleared_blind_kind(t.observation, t.next_observation, t.accepted) == 2
+                for t in result.transitions
+            ),
+            bosses,
+        ))
+    return outcomes
+
+
 def evaluate_model(
     model,
     episodes,
@@ -39,7 +80,8 @@ def evaluate_model(
     decks=(engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted),
     batch_size=16,
     stake=engine.Stake.White,
-    episode_callback=None,
+    holdout_callback=None,
+    pool=None,
     randomize_seeds=False,
     **env_options,
 ):
@@ -55,39 +97,35 @@ def evaluate_model(
         seeds = random.Random(seed).sample(range(2**63, 2**64 - 1), episodes)
     else:
         seeds = [seed + index for index in range(episodes)]
-    results = collect_runs(
-        model,
-        seeds,
-        [decks[index % len(decks)] for index in range(episodes)],
-        [stake] * episodes,
-        horizon,
-        batch_size,
-        stochastic=False,
-        **env_options,
-    )
-    if episode_callback is not None:
-        episode_callback(results)
+    if batch_size <= 0:
+        raise ValueError("batch size must be positive")
+    # PyO3 enums cannot be sent through the process pool.
+    names = {int(d): name for name, d in vars(engine.Deck).items() if isinstance(d, engine.Deck)}
+    deck_names = [names[int(decks[i % len(decks)])] for i in range(episodes)]
+    stake_name = next(name for name, s in vars(engine.Stake).items()
+                      if isinstance(s, engine.Stake) and s == stake)
+    capture = holdout_callback is not None
+    if pool is not None and pool.workers > 1:
+        outcomes = pool.evaluation_batches(
+            model, seeds, deck_names, stake_name, horizon, batch_size, capture, env_options
+        )
+    else:
+        outcomes = []
+        for start in range(0, episodes, batch_size):
+            outcomes.extend(evaluate_batch(
+                model, seeds[start:start + batch_size], deck_names[start:start + batch_size],
+                stake_name, horizon, capture, env_options,
+            ))
+    if capture:
+        holdout_callback([o.bosses for o in outcomes])
     return EvaluationMetrics(
         episodes,
-        sum(result.ante_eight_cleared for result in results) / episodes,
-        sum(int(result.final_observation["run.counts"][1]) for result in results)
-        / episodes,
-        sum(result.end_reason == "loss" for result in results),
-        sum(result.transitions[-1].truncated for result in results),
-        sum(
-            not transition.accepted
-            for result in results
-            for transition in result.transitions
-        ),
-        sum(
-            any(
-                int(t.observation["run.counts"][0]) == 1
-                and cleared_blind_kind(t.observation, t.next_observation, t.accepted) == 2
-                for t in result.transitions
-            )
-            for result in results
-        )
-        / episodes,
+        sum(o.ante_eight for o in outcomes) / episodes,
+        sum(o.rounds for o in outcomes) / episodes,
+        sum(o.lost for o in outcomes),
+        sum(o.truncated for o in outcomes),
+        sum(o.rejected for o in outcomes),
+        sum(o.ante_one for o in outcomes) / episodes,
     )
 
 

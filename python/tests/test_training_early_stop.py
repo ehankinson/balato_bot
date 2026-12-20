@@ -193,7 +193,7 @@ def test_fresh_games_change_each_check_and_repeat_on_restart(config, monkeypatch
         return original(model, seeds, *args, **kwargs)
 
     monkeypatch.setattr(training_evaluation, "collect_runs", collect)
-    config = replace(config, evaluation_episodes=3, fresh_evaluation_episodes=5, iterations=2)
+    config = replace(config, evaluation_episodes=3, fresh_evaluation_episodes=5, iterations=2, rollout_batch_size=5)
     train(config)
     train(config)
     fixed, first, repeated, second = games[:4]

@@ -6,8 +6,8 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 
 import balatro_engine as engine
-from simulation.hand_rehearsal import HandRehearsal, format_rehearsal_summary
 from simulation.agent import PairedPolicy, policy_optimizers
+from simulation.hand_rehearsal import HandRehearsal, format_rehearsal_summary
 from simulation.ppo import update_policy
 from simulation.rollout_pool import RolloutPool
 from simulation.training_config import TrainingConfig
@@ -114,8 +114,12 @@ def train(config, *, progress_callback=None):
             batch_size=config.rollout_batch_size,
             decks=tuple(getattr(engine.Deck, name) for name in config.decks),
             randomize_seeds=fresh_seed is not None,
-            episode_callback=(
-                rehearsal.capture_evaluation if rehearsal and fresh_seed is None else None
+            pool=rollouts,
+            holdout_callback=(
+                rehearsal.capture_evaluation
+                if rehearsal and fresh_seed is None
+                and len(rehearsal.heldout_entries) < config.hand_rehearsal_holdout_capacity
+                else None
             ),
             **env_options,
         )
