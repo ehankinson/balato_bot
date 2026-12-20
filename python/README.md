@@ -48,7 +48,14 @@ uv run --env-file .env -m simulation.trainer --resume-latest
 The profile plays Red deck / White stake through the end of Ante 4, with normal
 boss effects. It stops before the Ante 4 boss shop. Settings are:
 
-- 256 training games per PPO iteration; eighteen rollout workers, batch size 16.
+- 1,024 training games per PPO iteration across eighteen rollout workers. Each
+  worker collects 56 or 57 games in one batch with a capacity of 64. Changing
+  the batch size changes the order of stochastic draws.
+- Training game seeds start at `BALATRO_SEED + completed_iterations *
+  BALATRO_EPISODES_PER_UPDATE`. Increasing the game count at resume skips
+  ahead. Reducing it can reuse earlier seeds. The trainer checks upcoming
+  training seeds against the fixed evaluation range when rehearsal or fresh
+  evaluation is enabled.
 - Six CPU threads for model updates; each rollout worker uses one thread.
 - `BALATRO_PARALLEL_PPO=true` runs the independent CPU specialists concurrently
   after computing shared team targets; shuffles retain the sequential RNG order.
@@ -59,7 +66,10 @@ boss effects. It stops before the Ante 4 boss shop. Settings are:
   controls its gradient contribution without rescaling rewards, returns,
   advantages, or the reported raw value loss. The main run retains this default;
   isolated experiments can override it without editing the PPO implementation.
-- Two PPO epochs, minibatch size 256 per specialist.
+- Two PPO epochs, minibatch size 256 per specialist. With four times as many
+  games, expect about four times as many optimizer steps per iteration at the
+  same average game length. Evaluation and rehearsal intervals still count
+  iterations.
 - At baseline and every 100 iterations, evaluate deterministic actions separately on
   1,024 fixed games starting at seed 20260728 and 256 fresh random games.
   CPU evaluation reuses the rollout workers. Each worker returns compact results

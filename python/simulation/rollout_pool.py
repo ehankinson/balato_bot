@@ -72,7 +72,7 @@ def _collect_shard(
     boss_abilities,
 ):
     _worker_policy.load_state_dict(state_dict, strict=True)
-    return _collect(
+    episodes = _collect(
         _worker_policy,
         seed,
         seeds,
@@ -87,6 +87,21 @@ def _collect_shard(
         boss_dataset,
         boss_abilities,
     )
+
+    # Pickle memoizes objects by identity. Most observation columns (deck,
+    # empty shops, flags, etc.) repeat thousands of times within a shard.
+    # Intern only after collection, when the worker no longer needs to mutate
+    # any snapshots. Include shapes even for fields with zero byte length.
+    fields = {}
+    for episode in episodes:
+        for observation in itertools.chain(
+            (step.observation for step in episode.transitions),
+            (episode.final_observation,),
+        ):
+            for key, array in observation.items():
+                signature = (key, array.dtype, array.shape, array.tobytes())
+                observation[key] = fields.setdefault(signature, array)
+    return episodes, list(fields.values())
 
 
 def _evaluate_batch(state, seeds, decks, stake, horizon, capture, options):
@@ -104,6 +119,8 @@ class RolloutPool:
     Deck and stake names are resolved inside each process because engine enums
     cannot be pickled. In centralized mode, the caller owns one policy pair and
     the Rust batch owns the worker threads. No subprocesses are created.
+    Process workers share identical observation fields within a shard. Treat
+    returned arrays as read-only and copy a field before modifying it.
     """
 
     def __init__(self, workers, model_config, limits, *, centralized=False):
@@ -222,4 +239,12 @@ class RolloutPool:
             )
             for shard, (start, stop) in enumerate(itertools.pairwise(bounds))
         ]
-        return [episode for future in futures for episode in future.result()]
+        episodes = []
+        for future in futures:
+            shard, fields = future.result()
+            # NumPy pickling resets the writable flag. Protect shared columns
+            # from accidental mutation in the learner.
+            for array in fields:
+                array.setflags(write=False)
+            episodes.extend(shard)
+        return episodes

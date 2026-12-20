@@ -70,6 +70,34 @@ def test_parallel_rollouts_keep_game_order_and_use_current_weights(workers, game
             )
 
 
+def test_shared_worker_fields_preserve_each_snapshot_and_are_read_only():
+    torch.manual_seed(20)
+    model = PairedPolicy(ModelConfig(16, 2, 1)).eval()
+    with RolloutPool(2, model.config, model.limits) as pool:
+        actual = collect(pool, model, seed=18)
+    # Reproduce each shard with the same seed, batch boundaries and decks.
+    with RolloutPool(1, model.config, model.limits) as serial:
+        expected = collect(serial, model, SEEDS[:2], DECKS[:2], seed=18)
+        expected += collect(serial, model, SEEDS[2:], DECKS[2:], seed=19)
+    assert commands(expected) == commands(actual)
+    for left, right in zip(expected, actual, strict=True):
+        for a, b in zip(left.transitions, right.transitions, strict=True):
+            assert_observations_equal(a.observation, b.observation)
+            assert_observations_equal(a.next_observation, b.next_observation)
+            assert a.old_log_prob == pytest.approx(b.old_log_prob)
+            assert a.old_value == pytest.approx(b.old_value)
+    first = actual[0].transitions[0].observation
+    assert (
+        first["schema_version"]
+        is actual[1].transitions[0].observation["schema_version"]
+    )
+    with pytest.raises(ValueError, match="read-only"):
+        first["schema_version"][0] = 0
+    with torch.no_grad():
+        value = model.values([first])[0]
+    assert float(value) == pytest.approx(actual[0].transitions[0].old_value, abs=1e-5)
+
+
 def test_seeded_parallel_collection_is_repeatable_across_calls():
     torch.manual_seed(5)
     model = PairedPolicy(ModelConfig(16, 2, 1)).eval()

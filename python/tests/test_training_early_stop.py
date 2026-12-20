@@ -203,6 +203,23 @@ def test_fresh_games_change_each_check_and_repeat_on_restart(config, monkeypatch
     assert games[4:] == games[:4]
 
 
+def test_resized_resume_checks_only_upcoming_training_seeds(config):
+    # Train on one game, then increase the batch so it starts just past holdout.
+    config = replace(
+        config,
+        iterations=1,
+        evaluation_seed=config.seed + 2,
+        evaluation_episodes=2,
+        fresh_evaluation_episodes=1,
+    )
+    train(config)
+    resumed = replace(config, resume_checkpoint=config.checkpoint_path)
+    with pytest.raises(ValueError, match="training seed range overlaps"):
+        train(replace(resumed, episodes_per_update=3))
+    train(replace(resumed, episodes_per_update=4))
+    assert read_checkpoint(config)["iterations_completed"] == 2
+
+
 def test_fresh_configuration(config, monkeypatch):
     monkeypatch.setenv("BALATRO_FRESH_EVALUATION_EPISODES", "256")
     assert TrainingConfig.from_env().fresh_evaluation_episodes == 256

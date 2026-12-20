@@ -86,13 +86,13 @@ def train(config, *, progress_callback=None):
             for group in policy_optimizer.param_groups:
                 group["lr"] = config.learning_rate
     if config.hand_rehearsal_interval or config.fresh_evaluation_episodes:
-        training_end = (
-            config.seed + (start + config.iterations) * config.episodes_per_update
-        )
+        # A resumed run can use a different number of games per iteration.
+        training_start = config.seed + start * config.episodes_per_update
+        training_end = training_start + config.iterations * config.episodes_per_update
         evaluation_end = config.evaluation_seed + config.evaluation_episodes
         if config.fresh_evaluation_episodes and max(training_end, evaluation_end) > 2**63:
             raise ValueError("training and fixed seeds overlap the fresh evaluation range")
-        if config.seed < evaluation_end and config.evaluation_seed < training_end:
+        if training_start < evaluation_end and config.evaluation_seed < training_end:
             raise ValueError(
                 "training seed range overlaps the reserved evaluation games"
             )
@@ -314,6 +314,8 @@ def train(config, *, progress_callback=None):
                     save_seconds=save_seconds,
                     total_seconds=total_seconds,
                 )
+                # Release retained snapshots before collecting the next rollout.
+                del episodes
                 print(format_iteration_summary(completed, summary), flush=True)
                 if freshly_evaluated:
                     print(

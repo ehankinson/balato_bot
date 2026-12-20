@@ -1,5 +1,55 @@
 # Training performance
 
+## Mac training with 1,024 games
+
+The local profile runs 18 CPU worker processes. Each collects 56 or 57 games
+in one batch with a limit of 64. The learner uses six threads, concurrent
+specialists, two epochs and minibatches of 256 decisions. The number of games
+per iteration and the PPO minibatch size control separate parts of training.
+
+During collection each worker keeps the original snapshots. Once the games
+finish, it shares identical arrays by field name, dtype, shape and exact bytes
+within that shard. This lets the process serializer send repeated columns once.
+The learner marks shared fields read-only and releases the previous trajectories
+before requesting another batch. Copy an array before editing a retained
+snapshot. The cache lasts one shard and never crosses training iterations.
+
+The following measurements used the iteration 27,700 Ante 4 baseline on the
+M5 Pro. Both trials used the same seed range, batch size 16 per worker,
+162,202 accepted actions, zero rejections and 1,268 PPO steps. Neither included
+scheduled rehearsal or evaluation. Peak RSS is for the main process, excluding
+the combined footprint of all workers.
+
+| One 1,024-game iteration | Original transfer | Shared fields |
+| --- | ---: | ---: |
+| Rollout | 41.60 s | 21.72 s |
+| PPO and replay capture/export | 118.39 s | 113.78 s |
+| Total | 159.99 s | 135.50 s |
+| Peak RSS | 13.24 GB | 3.38 GB |
+
+These are single runs. Short profiling jobs overlapped part of the original
+training stage, so the PPO timing difference is inconclusive. Both sampled
+win rates were 21.1% and the exported boss replays matched byte for byte.
+A separate seeded comparison of both worker implementations matched all
+162,202 transitions, including observation bytes, action traces, rewards,
+old probabilities and values. Returns, advantages, RNG state and both epochs'
+shuffle orders also matched. The full training runs produced different final
+weights. The source of this numerical difference remains unconfirmed.
+
+Separate rollout-only measurements took 42.74 and 22.69 seconds at batch
+size 16, and 36.39 and 16.48 seconds at batch size 64, respectively. Larger
+batches change random sampling order. The batch-64 runs took 161,056 actions.
+
+With the local batch size of 64, a full trial took 140.25 seconds for 1,024
+games, including 17.34 seconds of gameplay and 122.91 seconds for training
+and replay export. The trainer reported 1,260 optimizer steps, no rejected
+commands and 20.1% sampled wins. Peak process RSS was 3.22 GB. A separate
+validation job overlapped the tail of training. The fixed evaluation remained
+416/1,024 and the fresh sample remained 98/256. The full trainer call took
+170.97 seconds including baseline evaluation and saving. Treat batches of 64
+as a rollout improvement. More trials are needed to resolve the difference
+in full iteration time between worker batch sizes.
+
 ## Ante 4 measurements
 
 The benchmark used the paired checkpoint at iteration 27,700 on the M5 Pro

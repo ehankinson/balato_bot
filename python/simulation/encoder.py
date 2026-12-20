@@ -94,8 +94,11 @@ def _array(observation, key, dtype, shape):
 
 
 def _join(arrays):
-    """Single games keep their snapshot storage; batches concatenate in game order."""
-    return arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+    """Reuse writable singleton storage and concatenate batches in game order."""
+    if len(arrays) == 1 and arrays[0].flags.writeable:
+        return arrays[0]
+    # PyTorch needs writable storage even for a single shared worker snapshot.
+    return np.concatenate(arrays)
 
 
 def _table(observations, name, key, dtype, tail):
