@@ -110,7 +110,7 @@ layers. The final layer projects just the requested queries and still uses
 all keys and values. Each head views the projection directly. One visibility
 mask broadcasts over heads and queries, with True marking a visible key.
 The residuals, pre-normalization, activation and zero dropout match the
-policy's transformer layers. Gameplay and rehearsal still use the full
+policy's transformer layers. Gameplay still uses the full
 encoder. The checkpoint layout and training settings are unchanged.
 
 On an M5 Pro, six warm PPO runs per version used the same 32 frozen Ante 4
@@ -247,7 +247,7 @@ all tokens. The final feed-forward network and layer normalization operate
 on individual rows. Gradients therefore reach contextual features such as
 the deck catalogue through keys and values even if no action directly
 selects them. The original collection order and local slot indices are
-preserved. Gameplay, evaluation and hand rehearsal retain full outputs.
+preserved. Gameplay and evaluation retain full outputs.
 
 The optimization runs for both specialists, with or without the input cache.
 Weights and optimizer checkpoints keep their existing layout. Floating-point
@@ -510,36 +510,49 @@ Compact decoding changes the number of random draws used for inactive slots.
 Existing checkpoints load, but sampled training trajectories can differ from
 the previous branch even at the same seed.
 
-## Reproduce on the RTX 4070
+## RTX 4070 benchmark
 
-Use the branch's release Rust build and a CUDA-enabled PyTorch environment.
-Run from `python/` using the environment's Python executable. Copy the same
-paired checkpoint to the path below on the PC. Both benchmarks emit JSON and
-leave the source checkpoint untouched. The Mac can run the same commands with
-`mps` in place of `cuda`. CUDA has not been measured here.
-
-```sh
-python -c "import torch; print(torch.cuda.is_available())"
-python -m simulation.inference_benchmark tmp/ante2/extension_28500.best.pt --device cuda --sizes 16 64 256 512 1024 --steps 4 27 --threads 6 --repeats 5
-```
-
-Use the same seed, CPU thread count and batch size for the two PPO commands.
-Both collect the same CPU workload before timing PPO. A fresh Adam optimizer
-and the same weights and shuffle seed are used on every repeat. Compare
-`warm_median_seconds`, the transition counts and update counts. The first
-repeat is included in the raw list and excluded from the warm median.
+Run from the **repository root** on the PC. Install [uv](https://docs.astral.sh/uv/getting-started/installation/),
+[stable Rust and Cargo](https://rustup.rs/) and a working NVIDIA driver.
+On Windows, install the Visual Studio Build Tools C++ workload and Windows
+SDK when prompted by rustup. Linux needs a C linker. Restart the terminal
+after installation. Check that `nvidia-smi` lists the 4070.
 
 ```sh
-python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cpu --parallel-ppo --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --threads 6 --repeats 3
-python -m simulation.training_benchmark --checkpoint tmp/ante2/extension_28500.best.pt --ante4 --device cuda --episodes 32 --horizon 4096 --rollout-batch-size 16 --minibatch-size 256 --threads 6 --repeats 3
+uv run --locked --python 3.14 python/benchmark_4070.py --cuda-rollouts
 ```
 
-For actual sampled CUDA games, add `--rollout-device cuda` and increase both
-`--episodes` and `--rollout-batch-size` to 256, then 512 or 1024 if memory allows.
-The benchmark retains full trajectories for PPO. Compare decisions per second,
-cutoffs and win rates as well as elapsed time. Different sampling devices and
-batch shapes can change trajectories. Repeat PPO trials with minibatches 512
-and 1024 separately. Larger minibatches change the number of optimizer steps.
+The first invocation downloads the locked dependencies and compiles a release
+build of the Rust extension. Allow several GB of free disk space. The script
+uses an isolated environment with the [PyTorch 2.12 CUDA 12.6 wheel](https://pytorch.org/get-started/previous-versions/#v2120)
+on Windows and Linux. It includes its own checkpoint at
+`python/benchmarks/ante1-9200.pt` (82.7% fixed evaluation). No .env, manual
+model transfer, or trainer process is needed. All updates are discarded.
+
+The report is saved in `python/tmp/4070-benchmark.json`. For a short check,
+append `--episodes 16 --repeats 1`. For CPU-only hardware replace
+`--cuda-rollouts` with `--cpu-only`, which writes `python/tmp/cpu-benchmark.json`.
+If Windows runs low on memory during worker startup, try `--workers 2`.
+Use the defaults for comparable results.
+
+### How to read the numbers
+
+- Four CPU rollout workers play 256 Red deck, White stake games through the
+  Ante 1 boss. Both learners use exactly the same retained CPU trajectories
+  and hand recognition labels. The CPU uses four threads and concurrent
+  specialists. CUDA uses one GPU and sequential specialists. Both cache and
+  prefetch inputs, with two PPO epochs, minibatches of 256 and KL stops.
+- Every PPO trial restores both models, Adam history and shuffle seed. The
+  first trial warms up each device. Medians use the next three trials with
+  CUDA synchronization at the timing boundaries. Check the per-role update
+  counts before comparing speed. A speedup above 1 means CUDA was faster.
+- The target is a PPO time at most twice CPU gameplay time. Estimated
+  iteration time combines CPU gameplay, label generation and PPO. Evaluation,
+  checkpoint I/O and startup are excluded.
+- The optional final GPU gameplay trial uses a single CUDA policy pair with
+  native Rust workers. Its sampling and batch shapes can change game lengths.
+  Compare decisions per second as well as seconds. These games never enter
+  the CPU versus CUDA PPO comparison.
 
 ## Shared inference
 
@@ -568,7 +581,7 @@ When the game count exceeds the batch size and multiple native workers are
 enabled, sampled games with the same deck and stake reuse finished slots.
 Completed trajectories stay in input seed order. Mixed rules and deterministic
 evaluations use fixed batches. Changing the batching schedule changes the
-sampling RNG stream. Rehearsal and PPO still start after all games finish.
+sampling RNG stream. PPO starts after all games finish.
 
 Run a short test with a CUDA-enabled PyTorch installation before full games.
 This command exercises cutoffs and the shared accelerator. The limited horizon
@@ -595,7 +608,7 @@ two PPO passes over a frozen batch with no rejected actions. CUDA remains
 untested on this Mac.
 
 - With `BALATRO_CENTRALIZED_INFERENCE=false`, multiple workers each run their
-  own CPU copy during rollout and evaluation. PPO and rehearsal still use
+  own CPU copy during rollout and evaluation. PPO uses
   `BALATRO_DEVICE`. The local Mac uses 18 processes and concurrent CPU PPO.
 - Use isolated output and log paths for experiments. Changing
   `BALATRO_EPISODES_PER_UPDATE` changes the training seed schedule. For 1,024
@@ -680,8 +693,8 @@ Resume the current run rather than restarting its original checkpoint:
 uv run --no-sync --env-file .env -m simulation.trainer --resume-latest
 ```
 
-Games per update, PPO epochs/minibatches, rewards, learning rate, evaluation,
-and rehearsal frequency are unchanged. Existing paired checkpoints still load.
+Games per update, PPO epochs/minibatches, rewards, learning rate, and evaluation
+frequency are unchanged. Existing paired checkpoints still load.
 
 ## Ante 8 target
 
@@ -706,7 +719,7 @@ CPU. The portable default is false; GPU configurations reject this CPU-only
 setting. Shared team returns and advantages are calculated before splitting
 the work. Shuffle permutations are generated in role order on the main thread,
 so thread scheduling cannot change minibatches or consume the shared RNG.
-Both updates finish before new rollouts, rehearsal, or checkpoint saving. An
+Both updates finish before new rollouts or checkpoint saving. An
 exception also waits for both workers before propagating to the trainer.
 
 With the same 17,620-decision batch, weights and 138 optimizer steps:
@@ -743,7 +756,7 @@ paths; adding rollout cores alone cannot remove the learner's cost.
 The existing CPU training benchmark accepts `--parallel-ppo` to exercise this
 mode. Compare the same checkpoint, seeds, workload and thread count with and
 without the flag. These experiments preserve games, PPO epochs/minibatches,
-rewards, labels, and rehearsal rather than skipping learning work.
+rewards and labels.
 The cProfile option profiles its calling thread: use the sequential mode to
 inspect the specialist computation, since concurrent worker internals do not
 appear in the coordinator's profile.

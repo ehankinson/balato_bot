@@ -66,6 +66,48 @@ def test_pair_has_independent_parameters_and_only_blind_has_hand_head():
         decision_owner(obs)
 
 
+@pytest.mark.parametrize("action", [2, 3])
+def test_milestone_rollout_reports_only_the_matching_mistake(action):
+    from unittest.mock import Mock
+
+    from simulation.ppo import PPOUpdateMetrics
+    from simulation.reward import ANTE1_MILESTONE_REWARDS
+    from simulation.training_logging import (
+        format_iteration_summary,
+        write_iteration_metrics,
+    )
+
+    pair = agent()
+    with torch.no_grad():
+        blind = pair.policies["blind"]
+        blind.action_head.bias[action] = 2000
+        blind.stop_head.bias.fill_(1000)
+    episodes = collect_runs(
+        pair,
+        [193],
+        [engine.Deck.Red],
+        [engine.Stake.White],
+        2,
+        1,
+        stochastic=False,
+        rewards=ANTE1_MILESTONE_REWARDS,
+    )
+    assert [t.reward for t in episodes[0].transitions] == [0, -10]
+    summary = write_iteration_metrics(
+        Mock(),
+        1,
+        episodes,
+        PPOUpdateMetrics(0, 0, 0, 1),
+        1,
+        train_seconds=0,
+        eval_seconds=0,
+        save_seconds=0,
+        total_seconds=1,
+    )
+    line = format_iteration_summary(1, summary, show_mistakes=True)
+    assert f"Missed plays: {int(action == 2)} | Broken wins: {int(action == 3)}" in line
+
+
 def test_mixed_batch_routes_actions_values_and_inactive_slots():
     pair = agent()
     with torch.no_grad():
@@ -320,3 +362,71 @@ def test_chunked_specialists_keep_live_slots_and_exact_replay():
             torch.testing.assert_close(logs[0], actual.log_probs[i])
             torch.testing.assert_close(entropy[0], actual.entropies[i])
     assert all(r is None or r.accepted for r in env.step(actual.commands).results)
+
+
+def test_small_blind_selection_routes_rewards_and_skip_ends_practice():
+    from simulation.reward import SMALL_BLIND_REWARDS
+
+    pair = agent()
+
+    def play(seed=193):
+        return collect_runs(
+            pair, [seed], [engine.Deck.Red], [engine.Stake.White], 8, 1,
+            stochastic=False, small_blind_only=True, rewards=SMALL_BLIND_REWARDS,
+        )[0]
+
+    win = play()
+    assert win.end_reason == "win"
+    assert [(decision_owner(t.observation), t.reward) for t in win.transitions] == [
+        ("shop", 5), ("blind", 53)
+    ]
+    _, returns, _ = compute_gae([win], 1, 1, separate_entry=True)
+    assert returns.tolist() == pytest.approx([5, 53])
+    loss = play(1)
+    assert loss.end_reason == "loss"
+    _, returns, _ = compute_gae([loss], 1, 1, separate_entry=True)
+    assert returns[0].item() == pytest.approx(5)
+    assert returns[1:].tolist() == pytest.approx([-100] * 4)
+    with torch.no_grad():
+        pair.policies["shop"].action_head.bias[1] = 2000
+    skip = play()
+    assert skip.end_reason == "loss"
+    assert len(skip.transitions) == 1
+    step = skip.transitions[0]
+    assert step.trace.command.kind == 1
+    assert step.terminated and step.reward == 0 and skip.bootstrap_value == 0
+
+    from unittest.mock import Mock
+
+    from simulation.ppo import PPOUpdateMetrics
+    from simulation.training_logging import format_iteration_summary, write_iteration_metrics
+
+    summary = write_iteration_metrics(
+        Mock(), 1, [win, skip], PPOUpdateMetrics(0, 0, 0, 1), 1,
+        train_seconds=0, eval_seconds=0, save_seconds=0, total_seconds=1,
+        track_entry=True,
+    )
+    assert "Entered: 50.0%" in format_iteration_summary(1, summary)
+
+
+def test_one_shot_metrics_separate_availability_and_conversion():
+    from unittest.mock import Mock
+
+    from simulation.ppo import PPOUpdateMetrics
+    from simulation.reward import SMALL_BLIND_FINISH_REWARDS
+    from simulation.training_logging import format_iteration_summary, write_iteration_metrics
+
+    pair = agent()
+    episodes = collect_runs(
+        pair, [193, 0, 19], [engine.Deck.Red] * 3, [engine.Stake.White] * 3, 8, 3,
+        stochastic=False, small_blind_only=True, rewards=SMALL_BLIND_FINISH_REWARDS,
+    )
+    summary = write_iteration_metrics(
+        Mock(), 1, episodes, PPOUpdateMetrics(0, 0, 0, 1), 1,
+        train_seconds=0, eval_seconds=0, save_seconds=0, total_seconds=1,
+        track_entry=True, track_one_shot=True,
+    )
+    assert summary["rollout/one_shot_opportunities"] == 2
+    assert summary["rollout/one_shot_wins"] == 1
+    assert summary["rollout/one_shot_rate"] == pytest.approx(1 / 3)
+    assert "One-shot: 33.3%" in format_iteration_summary(1, summary)

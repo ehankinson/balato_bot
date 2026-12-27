@@ -31,6 +31,8 @@ def test_benchmark_reports_frozen_workload_and_expected_update_counts():
         "depth": 1,
         "use_hand_head": False,
         "deck_tokens": 0,
+        "use_blind_advice": False,
+        "use_action_value": False,
     }
     assert report["torch_threads"] == 1
     assert report["device"] == "cpu"

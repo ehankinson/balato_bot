@@ -5,12 +5,29 @@ from dataclasses import dataclass, field
 import balatro_engine as engine
 from simulation.encoder import ResourceLimits
 from simulation.policy import ModelConfig
-from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, ANTE4_REWARDS, RewardConfig
+from simulation.reward import (
+    ANTE1_EXPLORATION_REWARDS,
+    ANTE1_FINISH_REWARDS,
+    ANTE1_MILESTONE_REWARDS,
+    ANTE1_REWARDS,
+    ANTE2_REWARDS,
+    ANTE2_TERMINAL_REWARDS,
+    ANTE4_REWARDS,
+    SMALL_BLIND_FINISH_REWARDS,
+    SMALL_BLIND_REWARDS,
+    RewardConfig,
+)
 
 
 @dataclass(frozen=True)
 class TrainingConfig:
     iterations: int = 1000
+    branch_interval: int = 0
+    branch_futures: int = 8
+    branch_positions_per_role: int = 8
+    branch_actions: int = 6
+    hand_recognition_weight: float = 0.0
+    winning_selection_weight: float = 0.0
     episodes_per_update: int = 4
     rollout_batch_size: int = 16
     rollout_workers: int = 1
@@ -27,8 +44,8 @@ class TrainingConfig:
     boss_dataset: str | None = None
     max_consecutive_rejections: int = 32
     learning_rate: float = 3e-4
-    hand_rehearsal_learning_rate: float | None = None
     clip_ratio: float = 0.2
+    target_kl: float = 0.0
     entropy_coefficient: float = 0.001
     value_loss_coefficient: float = 0.5
     gamma: float = 1.0
@@ -53,12 +70,6 @@ class TrainingConfig:
     early_stop_success_rate: float = 0.0
     early_stop_evaluations: int = 3
     tensorboard_log_dir: str = "runs/paired"
-    hand_rehearsal_interval: int = 0
-    hand_rehearsal_updates: int = 5
-    hand_rehearsal_capacity: int = 2500
-    hand_rehearsal_batch_size: int = 32
-    hand_rehearsal_holdout_capacity: int = 64
-    hand_rehearsal_evaluation_questions: int = 256
 
     def __post_init__(self):
         if (
@@ -71,9 +82,8 @@ class TrainingConfig:
             or self.early_stop_evaluations <= 0
         ):
             raise ValueError("early_stop_evaluations must be a positive integer")
-        rate = self.hand_rehearsal_learning_rate
-        if rate is not None and (not math.isfinite(rate) or rate <= 0):
-            raise ValueError("hand_rehearsal_learning_rate must be finite and positive")
+        if not math.isfinite(self.target_kl) or self.target_kl < 0:
+            raise ValueError("target_kl must be finite and nonnegative (0 disables it)")
         if type(self.centralized_inference) is not bool:
             raise ValueError("centralized_inference must be a boolean")
         if type(self.prefetch_ppo) is not bool:
@@ -84,29 +94,18 @@ class TrainingConfig:
             raise ValueError("parallel_ppo must be a boolean")
         if self.parallel_ppo and self.device != "cpu":
             raise ValueError("parallel_ppo requires CPU training")
-        if (
-            type(self.hand_rehearsal_interval) is not int
-            or self.hand_rehearsal_interval < 0
+        if (self.rewards.optional_blind_entry or self.rewards.optional_blind_skip) and (
+            self.small_blind_only or self.stop_after_ante != 1 or self.boss_dataset
         ):
-            raise ValueError("hand_rehearsal_interval must be a non-negative integer")
-        for name in (
-            "hand_rehearsal_updates",
-            "hand_rehearsal_capacity",
-            "hand_rehearsal_batch_size",
-            "hand_rehearsal_holdout_capacity",
-            "hand_rehearsal_evaluation_questions",
+            raise ValueError("ante1_exploration requires full Ante 1 training")
+        if self.rewards.small_blind_entry is not None:
+            if not self.small_blind_only:
+                raise ValueError("Small Blind entry rewards require small_blind_only")
+        elif (self.rewards.delayed_win or self.rewards.mistake_limit) and (
+            self.stop_after_ante != 1 or self.small_blind_only or self.boss_dataset
         ):
-            if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be a positive integer")
-        if self.hand_rehearsal_interval and (
-            not self.model.use_hand_head
-            or self.small_blind_only
-            or self.boss_dataset
-            or self.stop_after_ante < 1
-        ):
-            raise ValueError(
-                "hand rehearsal requires the blind hand head and a positive full-ante target"
-            )
+            profile = "ante1_milestone" if self.rewards.mistake_limit else "ante1_finish"
+            raise ValueError(f"{profile} requires full Ante 1 training")
         if self.boss_abilities and not self.boss_dataset:
             raise ValueError("boss_abilities requires a boss dataset")
         if self.boss_dataset and (
@@ -118,6 +117,41 @@ class TrainingConfig:
             raise ValueError(
                 "boss curriculum requires Red/White, stop_after_ante=1, and small_blind_only=False"
             )
+        if not math.isfinite(self.hand_recognition_weight) or self.hand_recognition_weight < 0:
+            raise ValueError("hand_recognition_weight must be finite and nonnegative")
+        if not math.isfinite(self.winning_selection_weight) or self.winning_selection_weight < 0:
+            raise ValueError("winning_selection_weight must be finite and nonnegative")
+        if self.winning_selection_weight and not self.hand_recognition_weight:
+            raise ValueError("winning selection requires hand recognition")
+        if self.hand_recognition_weight and (
+            not self.model.use_hand_head
+            or self.boss_dataset
+            or (self.small_blind_only and self.rewards.small_blind_entry is None)
+            or (not self.small_blind_only and self.stop_after_ante != 1)
+        ):
+            raise ValueError(
+                "hand recognition requires the hand head and Small Blind selection or full Ante 1"
+            )
+        if type(self.branch_interval) is not int or self.branch_interval < 0:
+            raise ValueError("branch_interval must be a non-negative integer")
+        if self.rewards == ANTE2_TERMINAL_REWARDS and (
+            self.stop_after_ante != 2 or self.small_blind_only or self.boss_dataset
+        ):
+            raise ValueError("ante2_terminal requires full Ante 2 training")
+        if type(self.branch_actions) is not int or not 3 <= self.branch_actions <= 6:
+            raise ValueError("branch_actions must be between 3 and 6")
+        for name in ("branch_futures", "branch_positions_per_role"):
+            if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.branch_interval:
+            if not (
+                self.rewards == ANTE2_TERMINAL_REWARDS
+                or (self.rewards == ANTE1_REWARDS and self.stop_after_ante == 1
+                    and not self.small_blind_only and not self.boss_dataset)
+            ):
+                raise ValueError("branch training requires full ante1 or ante2_terminal rewards")
+            if not self.model.use_action_value:
+                raise ValueError("branch training requires model.use_action_value")
         if type(self.checkpoint_interval) is not int or self.checkpoint_interval < 0:
             raise ValueError("checkpoint_interval must be a non-negative integer")
         if type(self.stop_after_ante) is not int or self.stop_after_ante < 0:
@@ -192,9 +226,6 @@ class TrainingConfig:
             raw = os.getenv(f"BALATRO_{name.upper()}")
             if raw is not None:
                 default = getattr(defaults, name)
-                if name == "hand_rehearsal_learning_rate":
-                    values[name] = float(raw) if raw.strip() else None
-                    continue
                 if default is None:
                     values[name] = raw or None
                     continue
@@ -226,12 +257,27 @@ class TrainingConfig:
                     )
             values[name] = config_type(**options)
         reward_profile = os.getenv("BALATRO_REWARD_PROFILE", "default")
-        if reward_profile == "ante1":
+        if reward_profile == "small_blind":
+            values["rewards"] = SMALL_BLIND_REWARDS
+        elif reward_profile == "small_blind_finish":
+            values["rewards"] = SMALL_BLIND_FINISH_REWARDS
+        elif reward_profile == "ante1":
             values["rewards"] = ANTE1_REWARDS
+        elif reward_profile == "ante1_exploration":
+            values["rewards"] = ANTE1_EXPLORATION_REWARDS
+        elif reward_profile == "ante1_finish":
+            values["rewards"] = ANTE1_FINISH_REWARDS
+        elif reward_profile == "ante1_milestone":
+            values["rewards"] = ANTE1_MILESTONE_REWARDS
+        elif reward_profile == "ante2_terminal":
+            values["rewards"] = ANTE2_TERMINAL_REWARDS
         elif reward_profile == "ante2":
             values["rewards"] = ANTE2_REWARDS
         elif reward_profile == "ante4":
             values["rewards"] = ANTE4_REWARDS
         elif reward_profile != "default":
-            raise ValueError("unknown reward profile; choose default, ante1, ante2, or ante4")
+            raise ValueError(
+                "unknown reward profile; choose default, small_blind, small_blind_finish, ante1, "
+                "ante1_exploration, ante1_finish, ante1_milestone, ante2, ante2_terminal, or ante4"
+            )
         return cls(**values)

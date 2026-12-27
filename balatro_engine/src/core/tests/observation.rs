@@ -988,3 +988,21 @@ fn unsupported_concealed_offers_fail_instead_of_exposing_private_legality() {
         Err(ObservationError::InvalidState("concealed offer"))
     );
 }
+
+#[test]
+fn branch_reseeding_preserves_the_position_and_reproduces_future_draws() {
+    let game = playing(10);
+    let before = game.observe().unwrap();
+    let draw = |seed| {
+        let mut branch = playing(10);
+        branch.resample_future(seed);
+        assert_eq!(branch.observe().unwrap(), before);
+        branch
+            .apply_action(GameAction::DiscardCards(vec![0, 1, 2, 3]))
+            .unwrap();
+        branch.observe().unwrap()
+    };
+    let first = draw(42);
+    assert_eq!(first, draw(42));
+    assert_ne!(first, draw(43));
+}

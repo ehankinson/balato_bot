@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::core::blind::{BlindKind, BlindSkipError};
-use crate::core::enums::{BossBlinds, SkipTag};
+use crate::core::enums::{BossBlinds, SkipTag, Vouchers};
 use crate::core::pack::{BoosterPackKind, BoosterPackSize, ShopPack};
 use crate::core::shop::{ShopItem, ShopState};
 use crate::core::tag::TagState;
@@ -10,6 +10,27 @@ fn apply_tag(state: &mut GameState, tag: SkipTag) {
     let mut tags = std::mem::take(&mut state.tags);
     tags.gain(tag, state);
     state.tags = tags;
+}
+
+#[test]
+fn boss_tag_after_hieroglyph_uses_the_starting_pool_without_advancing_ante() {
+    let mut state = GameState::new(23);
+    let original = state.blind_selector.boss();
+    state.redeem_voucher(Vouchers::Hieroglyph).unwrap();
+    apply_tag(&mut state, SkipTag::Boss);
+
+    assert_eq!(state.counters.ante, 0);
+    assert_ne!(state.blind_selector.boss(), original);
+    let BlindKind::Boss(boss) = state.blind_selector.boss().kind else {
+        panic!("expected a boss");
+    };
+    assert!(boss.available_at_ante(1));
+    for candidate in BossBlinds::ALL {
+        assert_eq!(
+            candidate.available_at_ante(0),
+            candidate.available_at_ante(1)
+        );
+    }
 }
 
 #[test]

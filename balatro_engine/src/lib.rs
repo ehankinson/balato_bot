@@ -68,6 +68,17 @@ impl PyGame {
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
     }
 
+    /// Whether every certified winning subset intersects the discarded targets.
+    fn discard_breaks_win(&self, targets: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let indices = targets
+            .try_iter()?
+            .map(|value| selected_index(&value?))
+            .collect::<PyResult<Vec<_>>>()?;
+        self.game
+            .discard_breaks_win(&indices)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{error:?}")))
+    }
+
     /// Read the current boundary without advancing work or consuming RNG.
     fn observe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         python_arrays::observation(

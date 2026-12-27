@@ -20,7 +20,6 @@ from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, transition_reward
 from simulation.rollout import collect_episode
 from simulation.training_config import TrainingConfig
 from simulation.training_evaluation import load_policy, save_checkpoint
-from torch.optim import Adam
 
 import balatro_engine as engine
 
@@ -150,15 +149,21 @@ def test_model_hand_flag_parses_boolean_env(monkeypatch, value, expected):
     assert TrainingConfig.from_env().model.use_hand_head is expected
 
 
-def test_ante_one_rewards_are_only_clears_and_death():
+def test_ante_one_rewards_only_boss_win_and_death():
     assert asdict(ANTE1_REWARDS) == {
-        "small_blind": 10.0,
-        "big_blind": 25.0,
-        "boss_blind": 50.0,
+        "small_blind_entry": None,
+        "optional_blind_entry": 0.0,
+        "optional_blind_skip": 0.0,
+        "unused_hand_bonus": 0.0,
+        "small_blind": 0.0,
+        "big_blind": 0.0,
+        "boss_blind": 100.0,
         "loss": -100.0,
         "rejected_attempt": 0.0,
         "avoidable_discard": 0.0,
         "missed_winning_play": 0.0,
+        "delayed_win": 0.0,
+        "mistake_limit": 0,
         "strong_hand_discard": 0.0,
         "ante1_completion": None,
         "blind_reward_ante": None,
@@ -175,7 +180,7 @@ def test_ante_one_rewards_are_only_clears_and_death():
     assert transition_reward(before, after, True, ANTE1_REWARDS) == -100
     after["run.flags"][0] = False
     after["run.counts"][1] += 1
-    for kind, reward in enumerate((10, 25, 50)):
+    for kind, reward in enumerate((0, 0, 100)):
         before["blind.cat"][0] = kind
         assert transition_reward(before, after, True, ANTE1_REWARDS) == reward
 

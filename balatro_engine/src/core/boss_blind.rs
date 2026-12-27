@@ -113,6 +113,8 @@ impl BossBlinds {
     ];
 
     pub(crate) const fn available_at_ante(self, ante: u8) -> bool {
+        // Hieroglyph can lower the ante to zero before a Boss Tag or reroll.
+        let ante = if ante == 0 { 1 } else { ante };
         self.rule().minimum_ante <= ante && !self.is_showdown()
     }
 

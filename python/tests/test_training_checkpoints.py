@@ -14,7 +14,6 @@ from simulation.training_evaluation import (
     load_checkpoint,
     load_policy,
 )
-from torch.optim import Adam
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -48,13 +47,12 @@ def grade(wins):
 
 
 @pytest.mark.parametrize("old_version", [None, 1])
-def test_changed_game_rules_keep_weights_and_ppo_but_clear_replays_and_grades(run, old_version):
+def test_changed_game_rules_keep_weights_and_ppo_but_clear_grades(run, old_version):
     import balatro_engine as engine
 
     sum(p.sum() for p in run.model.policies["blind"].parameters()).backward()
     run.optimizer["blind"].step()
-    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True,
-                     hand_rehearsal_state={"old": "incompatible history"})
+    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True)
     path = Path(run.config.checkpoint_path)
     payload = torch.load(path, weights_only=True)
     assert payload["game_rules_version"] == engine.rules_version()
@@ -67,7 +65,6 @@ def test_changed_game_rules_keep_weights_and_ppo_but_clear_replays_and_grades(ru
     optimizers = policy_optimizers(model, 1e-3)
     state = load_checkpoint(path, model, optimizers, True)
     assert state.iterations_completed == 19
-    assert state.hand_rehearsal_state is None
     assert state.evaluation is None and state.best_evaluation is None
     for key, expected in run.model.state_dict().items():
         torch.testing.assert_close(model.state_dict()[key], expected, rtol=0, atol=0)
@@ -77,12 +74,9 @@ def test_changed_game_rules_keep_weights_and_ppo_but_clear_replays_and_grades(ru
             torch.testing.assert_close(optimizers["blind"].state_dict()["state"][key][field], value)
 
 
-def test_matching_game_rules_retain_rehearsal_and_evaluation(run):
-    rehearsal = {"version": 3, "entries": ["current rules"]}
-    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True,
-                     hand_rehearsal_state=rehearsal)
+def test_matching_game_rules_retain_evaluation(run):
+    run.history.save(run.model, run.optimizer, 19, grade(3), freshly_evaluated=True)
     state = load_checkpoint(run.config.checkpoint_path, run.model)
-    assert state.hand_rehearsal_state == rehearsal
     assert state.evaluation == grade(3) and state.best_evaluation == grade(3)
 
 

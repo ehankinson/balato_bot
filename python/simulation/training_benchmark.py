@@ -61,13 +61,13 @@ def _deck_profile(model, transitions, config):
                 games * (width - deck) * (earlier * (width - deck) + queries)
             )
 
-            full = policy.forward_batch(batch, output_tables=chunk.tables)
+            full = chunk.forward(policy, batch)
             # Only this temporary batch loses deck visibility. Keep tensor
             # shapes fixed so that the comparison isolates the information.
             batch.present["deck_catalogue"] = torch.zeros_like(
                 batch.present["deck_catalogue"]
             )
-            masked = policy.forward_batch(batch, output_tables=chunk.tables)
+            masked = chunk.forward(policy, batch)
             legal = torch.from_numpy(
                 np.stack([t.choices[0].mask for t in chunk.traces])
             )

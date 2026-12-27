@@ -104,13 +104,20 @@ def _collect_shard(
     return episodes, list(fields.values())
 
 
-def _evaluate_batch(state, seeds, decks, stake, horizon, capture, options):
+def _evaluate_batch(state, seeds, decks, stake, horizon, options):
     from simulation.training_evaluation import evaluate_batch
 
     _worker_policy.load_state_dict(state, strict=True)
     return evaluate_batch(
-        _worker_policy, seeds, decks, stake, horizon, capture, options
+        _worker_policy, seeds, decks, stake, horizon, options
     )
+
+
+def _compare_position(state, position, config, seed):
+    from simulation.branches import compare_position
+
+    _worker_policy.load_state_dict(state, strict=True)
+    return compare_position(_worker_policy, position, config, seed)
 
 
 class RolloutPool:
@@ -152,8 +159,25 @@ class RolloutPool:
             self._executor.shutdown(wait=True, cancel_futures=True)
             self._executor = None
 
+    def compare_positions(self, model, jobs, config):
+        from simulation.branches import compare_position
+
+        if self._executor is None:
+            with torch.random.fork_rng(devices=[]):
+                return [compare_position(model, pos, config, seed) for pos, seed in jobs]
+        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        futures = [
+            self._executor.submit(_compare_position, state, pos, config, seed)
+            for pos, seed in jobs
+        ]
+        try:
+            return [future.result() for future in futures]
+        finally:
+            for future in futures:
+                future.cancel()
+
     def evaluation_batches(
-        self, model, seeds, decks, stake, horizon, batch_size, capture, options
+        self, model, seeds, decks, stake, horizon, batch_size, options
     ):
         """Keep serial batch boundaries and seed order, returning compact outcomes."""
         if self._executor is None:
@@ -167,7 +191,6 @@ class RolloutPool:
                 decks[start : start + batch_size],
                 stake,
                 horizon,
-                capture,
                 options,
             )
             for start in range(0, len(seeds), batch_size)

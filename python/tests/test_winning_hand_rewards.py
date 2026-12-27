@@ -11,7 +11,14 @@ from simulation.decoder import Command, pack_commands
 from simulation.env import BatchEnv, EpisodeState, GameEnv
 from simulation.policy import GamePolicy, ModelConfig
 from simulation.ppo import PPOUpdateMetrics
-from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, ANTE4_REWARDS, transition_reward
+from simulation.reward import (
+    ANTE1_FINISH_REWARDS,
+    ANTE1_MILESTONE_REWARDS,
+    ANTE1_REWARDS,
+    ANTE2_REWARDS,
+    ANTE4_REWARDS,
+    transition_reward,
+)
 from simulation.rollout import collect_runs
 from simulation.training_config import TrainingConfig
 from simulation.training_logging import write_iteration_metrics
@@ -70,7 +77,7 @@ def test_flexible_rewards_only_penalize_missed_certified_wins(
     )
 
 
-@pytest.mark.parametrize("blind,expected", [(0, 10), (1, 25), (2, 50)])
+@pytest.mark.parametrize("blind,expected", [(0, 0), (1, 0), (2, 100)])
 def test_ante_profile_keeps_clear_and_death_rewards(blind, expected):
     game = engine.new(0)
     Command(0, source=0).apply(game)
@@ -453,7 +460,9 @@ def test_rollout_retains_feedback_and_logs_avoidable_decisions(strong):
         eval_seconds=0,
         save_seconds=0,
         total_seconds=1,
+        track_delayed_wins=True,
     )
+    assert summary["rollout/delayed_wins"] == int(not strong)
     assert summary["rollout/avoidable_discards"] == int(not strong)
     assert summary["rollout/strong_hand_discards"] == int(strong)
     assert summary["rollout/missed_winning_plays"] == 0
@@ -500,3 +509,238 @@ def test_ante_four_death_uses_current_ante_without_shaping(ante, penalty):
     result = state.finish(after, True, None, 2, 100, 1600, winning_hand_available=True)
     assert result.reward == penalty
     assert result.terminated and result.end_reason == "loss"
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_finish_profile_charges_each_delay_until_the_blind_clears(monkeypatch, batched):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "ante1_finish")
+    rewards = TrainingConfig.from_env().rewards
+    assert rewards == ANTE1_FINISH_REWARDS
+    if batched:
+        env = BatchEnv([193, 0], rewards=rewards)
+
+        def step(command):
+            result = env.step(pack_commands([command, None]))
+            assert result.results[1] is None
+            return result.results[0]
+
+    else:
+        env = GameEnv(rewards=rewards)
+        env.reset(193)
+        step = env.step
+
+    assert step(Command(0, source=0)).reward == 0
+    invalid = step(Command(3, targets=(99,)))
+    assert not invalid.accepted and invalid.reward == 0
+    for command in (
+        Command(16, order=tuple(reversed(range(8)))),
+        Command(3, targets=(0,)),
+        Command(2, targets=(0,)),
+    ):
+        result = step(command)
+        assert result.accepted and result.winning_hand_available
+        assert result.reward == -25
+    clear = step(Command(2, targets=(1, 2, 3, 4, 5)))
+    assert clear.accepted and clear.completed_blind_target == 300
+    assert clear.reward == 0
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_finish_profile_stops_charging_when_winner_is_gone(batched):
+    commands = [Command(0, source=0), Command(3, targets=(0,)), Command(2, targets=(0,))]
+    if batched:
+        env = BatchEnv([193], rewards=ANTE1_FINISH_REWARDS)
+        results = [env.step(pack_commands([c])).results[0] for c in commands]
+    else:
+        env = GameEnv(rewards=ANTE1_FINISH_REWARDS)
+        env.reset(193)
+        results = [env.step(c) for c in commands]
+    assert all(r.accepted for r in results)
+    assert [r.reward for r in results] == [0, -25, 0]
+    assert not results[-1].winning_hand_available
+
+
+@pytest.mark.parametrize(
+    "clear,available,expected",
+    [(True, True, 100), (False, True, -125), (False, False, -100)],
+)
+def test_finish_profile_boss_outcome(clear, available, expected):
+    game = engine.new(193)
+    Command(0, source=0).apply(game)
+    before = game.observe()
+    before["blind.cat"][0] = 2
+    after = deepcopy(before)
+    if clear:
+        after["run.counts"][1] += 1
+    else:
+        after["run.flags"][0] = True
+    assert transition_reward(
+        before,
+        after,
+        True,
+        ANTE1_FINISH_REWARDS,
+        command_kind=2,
+        winning_hand_available=available,
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"stop_after_ante": 2},
+        {"stop_after_ante": 4},
+        {"stop_after_ante": 0},
+        {"small_blind_only": True},
+        {"boss_dataset": FIXTURE},
+    ],
+)
+def test_finish_profile_is_only_for_full_ante_one(options):
+    with pytest.raises(ValueError, match="full Ante 1"):
+        TrainingConfig(rewards=ANTE1_FINISH_REWARDS, **options)
+
+
+def test_milestone_profile_is_only_for_full_ante_one(monkeypatch):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "ante1_milestone")
+    config = TrainingConfig.from_env()
+    assert config.rewards == ANTE1_MILESTONE_REWARDS
+    for options in (
+        dict(stop_after_ante=4),
+        dict(small_blind_only=True),
+        dict(boss_dataset=FIXTURE),
+    ):
+        with pytest.raises(ValueError, match="full Ante 1"):
+            replace(config, **options)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("seed,expected", [(18, 0), (19, -10), (0, 0)])
+def test_milestone_discard_checks_every_winner_before_drawing(batched, seed, expected):
+    # Seed 18 has two winners, only one containing card 0. Seed 19 needs
+    # card 0 for every winner. Seed 0 has no guaranteed win.
+    if batched:
+        env = BatchEnv([seed, 193], rewards=ANTE1_MILESTONE_REWARDS)
+
+        def step(command):
+            result = env.step(pack_commands([command, None]))
+            assert result.results[1] is None
+            return result.results[0]
+
+    else:
+        env = GameEnv(rewards=ANTE1_MILESTONE_REWARDS)
+        env.reset(seed)
+        step = env.step
+    assert step(Command(0, source=0)).reward == 0
+    rejected = step(Command(3, targets=(99,)))
+    assert not rejected.accepted and rejected.reward == 0
+    result = step(Command(3, targets=(0,)))
+    assert result.accepted and result.reward == expected
+
+
+def test_milestone_cap_is_shared_and_resets_at_blind_entry_and_episode_reset():
+    env = GameEnv(rewards=ANTE1_MILESTONE_REWARDS)
+    env.reset(193)
+    env.step(Command(0, source=0))
+    state = env.state
+    obs = state.observation
+
+    def finish(kind, accepted=True):
+        return state.finish(
+            obs, accepted, None, kind, 0, 300, winning_hand_available=True
+        )
+
+    assert finish(16).reward == 0
+    assert finish(2, accepted=False).reward == 0
+    assert finish(3).reward == -10
+    assert finish(2).reward == -10
+    assert finish(0, accepted=False).reward == 0
+    capped = finish(3)
+    assert capped.winning_hand_available and capped.reward == 0
+    assert finish(0).reward == 0
+    assert finish(2).reward == -10
+    assert finish(2).reward == -10
+    state.reset(obs)
+    assert finish(3).reward == -10
+
+
+@pytest.mark.parametrize("blind,points", [(0, 10), (1, 20), (2, 100)])
+def test_milestone_clear_and_final_miss(blind, points):
+    env = GameEnv(rewards=ANTE1_MILESTONE_REWARDS)
+    env.reset(193)
+    before = env.step(Command(0, source=0)).observation
+    before["blind.cat"][0] = blind
+    after = deepcopy(before)
+    after["run.counts"][1] += 1
+    after["run.cat"][0] = 2
+    result = env.state.finish(
+        after, True, None, 2, 600, 600, winning_hand_available=True
+    )
+    assert result.reward == points
+    assert result.terminated == (blind == 2)
+    for available, expected in [(True, -110), (False, -100)]:
+        env.state.reset(before)
+        lost = deepcopy(before)
+        lost["run.flags"][0] = True
+        result = env.state.finish(
+            lost, True, None, 2, 1, 600, winning_hand_available=available
+        )
+        assert result.end_reason == "loss" and result.reward == expected
+
+
+def test_milestone_four_missed_plays_only_cost_twenty_on_top_of_death():
+    env = GameEnv(rewards=ANTE1_MILESTONE_REWARDS)
+    env.reset(193)
+    env.step(Command(0, source=0))
+    results = [env.step(Command(2, targets=(5,))) for _ in range(4)]
+    assert all(r.winning_hand_available for r in results)
+    assert [r.reward for r in results] == [-10, -10, 0, -100]
+    assert results[-1].end_reason == "loss"
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize(
+    "seed,command,expected",
+    [
+        (193, Command(2, targets=(0, 1, 2, 3, 4)), 50),
+        (193, Command(2, targets=(5,)), -5),
+        (0, Command(2, targets=(5,)), 0),
+        (18, Command(3, targets=(0,)), -5),
+        (193, Command(16, order=tuple(reversed(range(8)))), -5),
+        (19, Command(3, targets=(0,)), -5),
+        (0, Command(3, targets=(0,)), 0),
+    ],
+)
+def test_small_blind_finish_charges_each_delay(
+    monkeypatch, batched, seed, command, expected
+):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "small_blind_finish")
+    monkeypatch.setenv("BALATRO_SMALL_BLIND_ONLY", "true")
+    config = TrainingConfig.from_env()
+    with pytest.raises(ValueError, match="small_blind_only"):
+        replace(config, small_blind_only=False)
+    if batched:
+        env = BatchEnv([seed], small_blind_only=True, rewards=config.rewards)
+
+        def step(action):
+            return env.step(pack_commands([action])).results[0]
+    else:
+        env = GameEnv(small_blind_only=True, rewards=config.rewards)
+        env.reset(seed)
+        step = env.step
+    assert step(Command(0, source=0)).reward == 5
+    result = step(command)
+    assert result.accepted and result.reward == expected
+    assert result.terminated == (expected == 50)
+
+
+def test_small_blind_finish_delays_are_uncapped_and_stack_with_death():
+    from simulation.reward import SMALL_BLIND_FINISH_REWARDS
+
+    env = GameEnv(small_blind_only=True, rewards=SMALL_BLIND_FINISH_REWARDS)
+    env.reset(193)
+    assert env.step(Command(0, source=0)).reward == 5
+    results = [env.step(Command(2, targets=(5,))) for _ in range(4)]
+    assert [r.reward for r in results] == [-5, -5, -5, -105]
+    assert results[-1].end_reason == "loss"
+    env.reset(193)
+    skip = env.step(Command(1, source=0))
+    assert skip.terminated and skip.reward == 0

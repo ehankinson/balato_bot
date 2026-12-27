@@ -15,6 +15,7 @@ from simulation.reward import (
     needs_strong_hand_feedback,
     needs_winning_hand_feedback,
     transition_reward,
+    winning_hand_mistake,
 )
 
 
@@ -56,6 +57,7 @@ class EpisodeState:
         self.stop_after_ante = stop_after_ante
         self.small_blind_only = small_blind_only
         self.accepted_commands = self.consecutive_rejections = 0
+        self.blind_mistakes = 0
         self.observation = None
         self.reordered = set()
 
@@ -64,6 +66,7 @@ class EpisodeState:
         self.observation = policy_observation(observation, self.reordered)
         self.done = False
         self.accepted_commands = self.consecutive_rejections = 0
+        self.blind_mistakes = 0
 
     def finish(
         self,
@@ -91,8 +94,18 @@ class EpisodeState:
         self.observation = observation
         lost = bool(observation["run.flags"][0])
         cleared = cleared_blind_kind(before, observation, accepted)
+        limit = self.rewards.mistake_limit
+        if accepted and command_kind == 0:
+            self.blind_mistakes = 0
+        charge_mistake = not limit or self.blind_mistakes < limit
+        if limit and accepted and winning_hand_mistake(
+            command_kind, cleared, winning_hand_available
+        ):
+            self.blind_mistakes += 1
         if self.small_blind_only:
-            won = cleared == 0
+            # Skipping ends this objective without bootstrapping from the Big Blind.
+            lost = lost or (accepted and command_kind == 1)
+            won = cleared == 0 and not lost
         else:
             won = self.stop_after_ante > 0 and (
                 (cleared == 2 and int(before["run.counts"][0]) >= self.stop_after_ante)
@@ -127,7 +140,8 @@ class EpisodeState:
                 accepted,
                 self.rewards,
                 command_kind=command_kind,
-                winning_hand_available=winning_hand_available,
+                # Keep reporting misses on StepResult after the reward cap.
+                winning_hand_available=winning_hand_available and charge_mistake,
                 strong_hand_available=strong_hand_available,
             ),
             accepted,
@@ -204,7 +218,7 @@ class GameEnv:
             if self.boss_dataset
             else engine.new(seed, deck=self.deck, stake=self.stake)
         )
-        if self.state.small_blind_only:
+        if self.state.small_blind_only and self.state.rewards.small_blind_entry is None:
             Command(0, source=0).apply(self.game)
         self.state.reset(self.game.observe())
         return self.observation
@@ -212,13 +226,16 @@ class GameEnv:
     def step(self, command):
         if self.game is None or self.done:
             raise RuntimeError("reset the environment before stepping")
-        winning_hand_available = (
-            self.game.has_certain_winning_hand()
-            if (self.boss_dataset or command.kind == 3)
-            and needs_winning_hand_feedback(self.state.rewards, command.kind)
-            and self.observation["run.cat"][0] == 1
-            else False
-        )
+        winning_hand_available = False
+        if self.observation["run.cat"][0] == 1 and needs_winning_hand_feedback(
+            self.state.rewards, command.kind, boss_dataset=bool(self.boss_dataset)
+        ):
+            if self.state.rewards.mistake_limit and command.kind == 3:
+                winning_hand_available = self.game.discard_breaks_win(
+                    list(command.targets or ())
+                )
+            else:
+                winning_hand_available = self.game.has_certain_winning_hand()
         strong_hand_available = (
             self.game.has_certain_strong_hand()
             if not winning_hand_available
@@ -293,7 +310,8 @@ class BatchEnv:
             np.array(seeds, dtype=np.uint64), decks=decks, stakes=stakes, threads=engine_threads
         )
         rewards = rewards if rewards is not None else RewardConfig()
-        self.small_blind_only = small_blind_only
+        self.check_discard_targets = rewards.mistake_limit > 0
+        self.auto_enter = small_blind_only and rewards.small_blind_entry is None
         self.states = [
             EpisodeState(
                 horizon,
@@ -314,7 +332,7 @@ class BatchEnv:
             )
             if self.boss_dataset
             else self._start_small_blinds(range(len(seeds)))
-            if self.small_blind_only
+            if self.auto_enter
             else self.games.observe()
         )
         self.snapshots = unbatch_observations(self.observations)
@@ -360,7 +378,7 @@ class BatchEnv:
             )
             if self.boss_dataset
             else self._start_small_blinds(slots)
-            if self.small_blind_only
+            if self.auto_enter
             else self.games.observe()
         )
         self.snapshots = unbatch_observations(self.observations)
@@ -375,26 +393,29 @@ class BatchEnv:
             for state, kind in zip(self.states, commands[:, 0])
         ):
             raise RuntimeError("reset completed slots before stepping them")
-        winning_hands = (
-            self.games.certain_winning_hands(
-                np.array(
-                    [
-                        not state.done
-                        and (self.boss_dataset or int(kind) == 3)
-                        and needs_winning_hand_feedback(state.rewards, int(kind))
-                        and state.observation["run.cat"][0] == 1
-                        for state, kind in zip(self.states, commands[:, 0])
-                    ],
-                    dtype=np.bool_,
+        winning_active = np.array(
+            [
+                int(kind) != -1
+                and not state.done
+                and state.observation["run.cat"][0] == 1
+                and needs_winning_hand_feedback(
+                    state.rewards, int(kind), boss_dataset=bool(self.boss_dataset)
                 )
-            )
-            if any(
-                (self.boss_dataset or int(kind) == 3)
-                and needs_winning_hand_feedback(state.rewards, int(kind))
                 for state, kind in zip(self.states, commands[:, 0])
-            )
+            ],
+            dtype=np.bool_,
+        )
+        discards = None
+        if self.check_discard_targets:
+            discards = winning_active & (commands[:, 0] == 3)
+            winning_active &= ~discards
+        winning_hands = (
+            self.games.certain_winning_hands(winning_active)
+            if winning_active.any()
             else np.zeros(len(self.states), dtype=np.bool_)
         )
+        if discards is not None and discards.any():
+            winning_hands |= self.games.discards_break_wins(discards, commands)
         strong_active = np.array(
             [
                 not state.done

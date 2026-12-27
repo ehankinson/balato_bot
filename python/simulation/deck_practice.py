@@ -31,7 +31,7 @@ def _student(teacher, tokens):
 
 
 def _targets(policy, chunk):
-    output = policy.forward_batch(chunk.batch, output_tables=chunk.tables)
+    output = chunk.forward(policy, chunk.batch)
     logs, _ = evaluate_actions(policy, output, chunk.traces)
     return output, logs
 

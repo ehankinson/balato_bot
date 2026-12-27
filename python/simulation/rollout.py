@@ -1,6 +1,6 @@
 """Retained variable-length snapshots and exact conditional decoding traces."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -56,10 +56,12 @@ def collect_episode(model, env, seed, stochastic=True):
         with torch.no_grad():
             while not env.done:
                 policy = model.policy_for(observation)
-                output = policy([observation])
+                output, messages = model.decision_output(policy, [observation])
                 decoded = decode_action(
                     policy, output, env.game, observation, stochastic
                 )
+                if messages:
+                    decoded.trace = replace(decoded.trace, blind_advice=messages[0])
                 result = env.step(decoded.trace.command)
                 if not result.accepted and decoded.trace.source_known:
                     raise RuntimeError(

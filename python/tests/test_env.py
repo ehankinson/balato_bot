@@ -1,19 +1,24 @@
-from simulation.agent import policy_optimizers
-from conftest import paired_fixture
 from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from conftest import paired_fixture
+
+import balatro_engine as engine
+from simulation.agent import policy_optimizers
 from simulation.decoder import Command, evaluate_actions
 from simulation.env import EpisodeState, GameEnv
 from simulation.policy import GamePolicy, ModelConfig
 from simulation.ppo import compute_gae, update_policy
-from simulation.reward import ANTE1_REWARDS, ANTE2_REWARDS, RewardConfig, transition_reward
+from simulation.reward import (
+    ANTE1_REWARDS,
+    ANTE2_REWARDS,
+    RewardConfig,
+    transition_reward,
+)
 from simulation.rollout import collect_episode
 from simulation.training_config import TrainingConfig
-
-import balatro_engine as engine
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -775,7 +780,7 @@ def test_real_joker_purchases_and_sales_get_inventory_reward(batched, bonus):
 
 
 @pytest.mark.parametrize("batched", [False, True])
-def test_current_ante_one_profile_pays_85_and_stops_before_boss_shop(batched):
+def test_ante_one_only_rewards_final_clear_and_stops_before_boss_shop(batched):
     from simulation.decoder import pack_commands
     from simulation.env import BatchEnv
 
@@ -805,10 +810,38 @@ def test_current_ante_one_profile_pays_85_and_stops_before_boss_shop(batched):
         result = step(command)
         assert result.accepted
         rewards.append(result.reward)
-    assert [reward for reward in rewards if reward] == [10, 25, 50]
-    assert sum(rewards) == 85
+    assert all(reward == 0 for reward in rewards[:-1])
+    assert rewards[-1] == 100
     assert result.terminated and result.end_reason == "win"
     assert result.observation['run.counts'][0] == 1
     assert result.observation['run.cat'][0] == 2
     with pytest.raises(RuntimeError, match='reset'):
         step(Command(12))
+
+
+@pytest.mark.parametrize("seed, hands, net", [(193, 1, 53), (0, 4, 50), (1, 4, -100)])
+def test_small_blind_practice_rewards_selection_and_clear(monkeypatch, seed, hands, net):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "small_blind")
+    monkeypatch.setenv("BALATRO_SMALL_BLIND_ONLY", "true")
+    config = TrainingConfig.from_env()
+    env = GameEnv(small_blind_only=True, rewards=config.rewards)
+    for _ in range(2):
+        env.reset(seed)
+        rejected = env.step(Command(0, source=1))
+        assert not rejected.accepted and rejected.reward == 0
+        entry = env.step(Command(0, source=0))
+        assert entry.accepted and entry.reward == 5 and not entry.terminated
+        results = [
+            env.step(Command(2, targets=(0, 1, 2, 3, 4))) for _ in range(hands)
+        ]
+        assert results[-1].terminated
+        assert results[-1].completed_blind_target == 300
+        assert sum(step.reward for step in results) == net
+        assert all(step.reward == 0 for step in results[:-1])
+
+
+def test_small_blind_rewards_require_practice_mode(monkeypatch):
+    monkeypatch.setenv("BALATRO_REWARD_PROFILE", "small_blind")
+    monkeypatch.setenv("BALATRO_SMALL_BLIND_ONLY", "false")
+    with pytest.raises(ValueError, match="small_blind_only"):
+        TrainingConfig.from_env()

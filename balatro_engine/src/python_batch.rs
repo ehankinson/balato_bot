@@ -49,6 +49,25 @@ fn matrix(
         .to_vec();
     Ok((data, columns))
 }
+fn validate_command_rows(commands: &[i32], columns: usize) -> PyResult<()> {
+    for row in commands.chunks_exact(columns) {
+        if row[0] < -1 || row[1] < -1 || row[2] < -1 || row[3] < -1 || (row[2] >= 0 && row[3] >= 0)
+        {
+            return Err(error("invalid command header"));
+        }
+        let count = row[2].max(row[3]).max(0) as usize;
+        if count > columns - 4
+            || row[4 + count..].iter().any(|value| *value != -1)
+            || row[4..4 + count].iter().any(|value| *value < 0)
+        {
+            return Err(error("invalid command payload or padding"));
+        }
+        if row[0] == -1 && row[1..].iter().any(|value| *value != -1) {
+            return Err(error("idle command has fields"));
+        }
+    }
+    Ok(())
+}
 fn kind(code: i32) -> PyResult<ActionKind> {
     usize::try_from(code)
         .ok()
@@ -188,6 +207,50 @@ impl PyGameBatch {
         Ok(PyArray1::from_vec(py, results))
     }
 
+    fn discards_break_wins<'py>(
+        &self,
+        py: Python<'py>,
+        active: &Bound<'_, PyAny>,
+        commands: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArray1<bool>>> {
+        let active = vector::<bool>(active)?;
+        let n = self.batch.games.len();
+        if active.len() != n {
+            return Err(error("discard-breaks-wins query length differs from batch"));
+        }
+        let (commands, columns) = matrix(commands, n, 4)?;
+        validate_command_rows(&commands, columns)?;
+        let results = commands
+            .chunks_exact(columns)
+            .zip(active)
+            .enumerate()
+            .map(|(slot, (row, active))| {
+                if !active || row[0] == -1 || kind(row[0])? != ActionKind::DiscardCards {
+                    return Ok(false);
+                }
+                if row[1] != -1 || row[3] != -1 || row[2] < 0 {
+                    return Ok(false);
+                }
+                let targets = indices(&row[4..4 + row[2] as usize])?;
+                self.batch.games[slot]
+                    .discard_breaks_win(&targets)
+                    .map_err(|e| error(&format!("{e:?}")))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyArray1::from_vec(py, results))
+    }
+
+    fn resample_futures(&mut self, seeds: &Bound<'_, PyAny>) -> PyResult<()> {
+        let seeds = vector::<u64>(seeds)?;
+        if seeds.len() != self.batch.games.len() {
+            return Err(error("expected one branch seed per slot"));
+        }
+        for (game, seed) in self.batch.games.iter_mut().zip(seeds) {
+            game.resample_future(seed);
+        }
+        Ok(())
+    }
+
     fn start_boss_practice(&mut self, indices: &Bound<'_, PyAny>) -> PyResult<()> {
         let slots = vector::<i32>(indices)?;
         let mut seen = std::collections::HashSet::new();
@@ -292,26 +355,7 @@ impl PyGameBatch {
         let n = self.batch.games.len();
         let (commands, columns) = matrix(commands, n, 4)?;
         // Structural errors invalidate the call before any game is changed.
-        for row in commands.chunks_exact(columns) {
-            if row[0] < -1
-                || row[1] < -1
-                || row[2] < -1
-                || row[3] < -1
-                || (row[2] >= 0 && row[3] >= 0)
-            {
-                return Err(error("invalid command header"));
-            }
-            let count = row[2].max(row[3]).max(0) as usize;
-            if count > columns - 4
-                || row[4 + count..].iter().any(|value| *value != -1)
-                || row[4..4 + count].iter().any(|value| *value < 0)
-            {
-                return Err(error("invalid command payload or padding"));
-            }
-            if row[0] == -1 && row[1..].iter().any(|value| *value != -1) {
-                return Err(error("idle command has fields"));
-            }
-        }
+        validate_command_rows(&commands, columns)?;
         let parsed = commands
             .chunks_exact(columns)
             .enumerate()

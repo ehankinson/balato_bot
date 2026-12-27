@@ -39,10 +39,9 @@ class _Outcome:
     truncated: bool
     rejected: int
     ante_one: bool
-    bosses: tuple
 
 
-def evaluate_batch(model, seeds, decks, stake, horizon, capture, options):
+def evaluate_batch(model, seeds, decks, stake, horizon, options):
     """Summarize locally so large evaluation trajectories never cross processes."""
     results = collect_runs(
         model, seeds, [getattr(engine.Deck, deck) for deck in decks],
@@ -50,12 +49,7 @@ def evaluate_batch(model, seeds, decks, stake, horizon, capture, options):
         stochastic=False, **options,
     )
     outcomes = []
-    for result, seed, deck in zip(results, seeds, decks, strict=True):
-        bosses = ()
-        if capture:
-            from simulation.hand_rehearsal import BossReplayEntry
-
-            bosses = BossReplayEntry.entries_from_episode(result, seed, deck, stake)
+    for result in results:
         outcomes.append(_Outcome(
             result.ante_eight_cleared,
             int(result.final_observation["run.counts"][1]),
@@ -67,7 +61,6 @@ def evaluate_batch(model, seeds, decks, stake, horizon, capture, options):
                 and cleared_blind_kind(t.observation, t.next_observation, t.accepted) == 2
                 for t in result.transitions
             ),
-            bosses,
         ))
     return outcomes
 
@@ -80,7 +73,6 @@ def evaluate_model(
     decks=(engine.Deck.Red, engine.Deck.Magic, engine.Deck.Painted),
     batch_size=16,
     stake=engine.Stake.White,
-    holdout_callback=None,
     pool=None,
     randomize_seeds=False,
     **env_options,
@@ -104,22 +96,19 @@ def evaluate_model(
     deck_names = [names[int(decks[i % len(decks)])] for i in range(episodes)]
     stake_name = next(name for name, s in vars(engine.Stake).items()
                       if isinstance(s, engine.Stake) and s == stake)
-    capture = holdout_callback is not None
     if pool is not None:
         env_options["engine_threads"] = pool.engine_threads
     if pool is not None and pool.workers > 1:
         outcomes = pool.evaluation_batches(
-            model, seeds, deck_names, stake_name, horizon, batch_size, capture, env_options
+            model, seeds, deck_names, stake_name, horizon, batch_size, env_options
         )
     else:
         outcomes = []
         for start in range(0, episodes, batch_size):
             outcomes.extend(evaluate_batch(
                 model, seeds[start:start + batch_size], deck_names[start:start + batch_size],
-                stake_name, horizon, capture, env_options,
+                stake_name, horizon, env_options,
             ))
-    if capture:
-        holdout_callback([o.bosses for o in outcomes])
     return EvaluationMetrics(
         episodes,
         sum(o.ante_eight for o in outcomes) / episodes,
@@ -137,7 +126,6 @@ class CheckpointState:
     evaluation: EvaluationMetrics | None
     best_evaluation: EvaluationMetrics | None
     training_config: dict
-    hand_rehearsal_state: dict | None = None
     evaluation_success_streak: int = 0
 
 
@@ -171,7 +159,6 @@ def save_checkpoint(
     *,
     best_evaluation=None,
     practice_state=None,
-    hand_rehearsal_state=None,
     evaluation_success_streak=0,
 ):
     path = Path(path).absolute()
@@ -195,7 +182,6 @@ def save_checkpoint(
             "evaluation": asdict(evaluation) if evaluation else None,
             "best_evaluation": asdict(best_evaluation) if best_evaluation else None,
             "practice": practice_state,
-            "hand_rehearsal": hand_rehearsal_state,
             "evaluation_success_streak": evaluation_success_streak,
         },
         temporary,
@@ -256,7 +242,6 @@ class CheckpointHistory:
         *,
         freshly_evaluated=False,
         snapshot=False,
-        hand_rehearsal_state=None,
     ):
         if freshly_evaluated and evaluation is None:
             raise ValueError(
@@ -279,7 +264,6 @@ class CheckpointHistory:
                 evaluation,
                 self.config,
                 best_evaluation=evaluation,
-                hand_rehearsal_state=hand_rehearsal_state,
                 evaluation_success_streak=self.evaluation_success_streak,
             )
             # Update only after the atomic best-file write succeeds. A later
@@ -299,7 +283,6 @@ class CheckpointHistory:
                 evaluation,
                 self.config,
                 best_evaluation=self.best_evaluation,
-                hand_rehearsal_state=hand_rehearsal_state,
                 evaluation_success_streak=self.evaluation_success_streak,
             )
         save_checkpoint(
@@ -310,15 +293,25 @@ class CheckpointHistory:
             evaluation,
             self.config,
             best_evaluation=self.best_evaluation,
-            hand_rehearsal_state=hand_rehearsal_state,
             evaluation_success_streak=self.evaluation_success_streak,
         )
 
 
 def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
     checkpoint = _read_checkpoint(path, next(model.parameters()).device)
+    source = ModelConfig(**checkpoint["model_config"])
+    add_advice = (
+        model.config.use_blind_advice
+        and source == replace(model.config, use_blind_advice=False)
+        and not load_optimizer
+    )
+    add_values = (
+        model.config.use_action_value
+        and source == replace(model.config, use_action_value=False)
+        and not load_optimizer
+    )
     if (
-        ModelConfig(**checkpoint["model_config"]) != model.config
+        (source != model.config and not add_advice and not add_values)
         or ResourceLimits(**checkpoint["resource_limits"]) != model.limits
     ):
         raise ValueError(
@@ -331,15 +324,25 @@ def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
             raise ValueError("checkpoint has no optimizer state")
         if set(checkpoint["optimizer_state_dict"]) != set(ROLES):
             raise ValueError("checkpoint must contain both shop and blind optimizer states")
-    model.load_state_dict(checkpoint["state_dict"], strict=True)
+    weights = checkpoint["state_dict"]
+    if add_advice:
+        # Only the new communication weights may be absent on a stage transfer.
+        for key, value in model.state_dict().items():
+            if key.startswith(("policies.blind.advice_head.", "policies.shop.advice_input.")):
+                weights[key] = value
+    if add_values:
+        for key, value in model.state_dict().items():
+            if ".action_value_head." in key:
+                weights[key] = value
+    model.load_state_dict(weights, strict=True)
     if load_optimizer:
         for role in ROLES:
             optimizer[role].load_state_dict(checkpoint["optimizer_state_dict"][role])
     same_rules = checkpoint.get("game_rules_version", 1) == engine.rules_version()
     if not same_rules:
         print(
-            "Game rules changed: restored model/PPO state; clearing old rehearsal "
-            "histories and evaluation records for the new engine.", flush=True,
+            "Game rules changed. Restored the model and PPO state and cleared previous evaluations.",
+            flush=True,
         )
     return CheckpointState(
         checkpoint["iterations_completed"],
@@ -350,7 +353,6 @@ def load_checkpoint(path, model, optimizer=None, load_optimizer=False):
         if same_rules and checkpoint.get("best_evaluation")
         else None,
         checkpoint["training_config"],
-        checkpoint.get("hand_rehearsal") if same_rules else None,
         checkpoint.get("evaluation_success_streak", 0) if same_rules else 0,
     )
 

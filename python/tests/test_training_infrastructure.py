@@ -3,8 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from simulation.policy import ModelConfig
+
 from simulation.agent import PairedPolicy, policy_optimizers
+from simulation.policy import ModelConfig
 from simulation.ppo import PPOUpdateMetrics
 from simulation.reward import RewardConfig
 from simulation.rollout import Episode
@@ -21,7 +22,6 @@ from simulation.training_logging import (
     format_iteration_summary,
     write_iteration_metrics,
 )
-from torch.optim import Adam
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -54,11 +54,17 @@ def test_default_objective_is_undiscounted_without_an_accepted_action_cost(
         "rejected_attempt": -0.1,
         "avoidable_discard": -15.0,
         "missed_winning_play": -15.0,
+        "delayed_win": 0.0,
+        "mistake_limit": 0,
         "strong_hand_discard": 0.0,
         "ante1_completion": None,
         "blind_reward_ante": None,
         "ante1_loss": None,
         "ante2_loss": None,
+        "small_blind_entry": None,
+        "optional_blind_entry": 0.0,
+        "optional_blind_skip": 0.0,
+        "unused_hand_bonus": 0.0,
         "joker_inventory": 0.0,
     }
 
@@ -825,7 +831,6 @@ def timed_trainer(monkeypatch):
         config,
         *,
         best_evaluation=None,
-        hand_rehearsal_state=None,
         evaluation_success_streak=0,
     ):
         stage("save", 7.0)

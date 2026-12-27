@@ -1571,6 +1571,12 @@ pub(crate) struct PendingPack {
 }
 
 impl Game {
+    /// A branch keeps the entire current position. Deck::deal_cards already
+    /// shuffles the remaining cards with this RNG before every future draw.
+    pub(crate) fn resample_future(&mut self, seed: u64) {
+        self.state.rng = ChaCha12Rng::seed_from_u64(seed);
+    }
+
     pub fn new(seed: u64) -> Game {
         Self::with_rules(seed, Decks::Red, Stakes::White)
     }

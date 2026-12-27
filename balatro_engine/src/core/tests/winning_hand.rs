@@ -211,3 +211,61 @@ fn maximum_is_unlabelled_if_any_candidate_is_random_or_inputs_are_hidden() {
     game.state.blind.hands_remaining = 0;
     assert!(game.certain_hand_scores().unwrap().is_none());
 }
+
+#[test]
+fn discard_breaks_win_requires_every_certified_winning_subset_to_be_hit() {
+    let mut game = king_game(980, Enhancement::None);
+    game.hand.add_card(Card::new(
+        Rank::King,
+        Suit::Spades,
+        Enhancement::None,
+        Edition::None,
+        Seal::None,
+    ));
+    game.state.blind.score_requirement = 15;
+    let before = game.observe().unwrap();
+    let rng = game.state.clone().rng;
+
+    // Both single kings are winning subsets, so discarding only one leaves a win.
+    assert!(!game.discard_breaks_win(&[0]).unwrap());
+    // Discarding both indices intersects every winning subset.
+    assert!(game.discard_breaks_win(&[0, 1]).unwrap());
+    assert_eq!(game.observe().unwrap(), before);
+    assert!(game.state.rng == rng);
+}
+
+#[test]
+fn discard_breaks_win_is_false_without_a_certified_win() {
+    let mut game = king_game(981, Enhancement::None);
+    game.state.blind.score_requirement = 16;
+    assert!(!game.discard_breaks_win(&[0]).unwrap());
+
+    // A stochastic winning outcome is not engine-certified.
+    let mut lucky = king_game(982, Enhancement::Lucky);
+    lucky.state.blind.score_requirement = 100;
+    assert!(!lucky.discard_breaks_win(&[0]).unwrap());
+}
+
+#[test]
+fn discarding_the_only_winning_subset_destroys_the_win() {
+    let mut game = king_game(983, Enhancement::None);
+    game.hand.add_card(Card::new(
+        Rank::King,
+        Suit::Spades,
+        Enhancement::None,
+        Edition::None,
+        Seal::None,
+    ));
+    // Only the pair is a certified winner; either single king scores 15.
+    game.state.blind.score_requirement = 60;
+    assert_eq!(game.certain_winning_hand().unwrap(), Some(vec![0, 1]));
+    assert!(game.discard_breaks_win(&[0]).unwrap());
+    assert!(game.discard_breaks_win(&[1]).unwrap());
+    assert!(game.discard_breaks_win(&[0, 1]).unwrap());
+
+    // Invalid discard targets return false without making action rejection fail.
+    assert!(!game.discard_breaks_win(&[]).unwrap());
+    assert!(!game.discard_breaks_win(&[0, 0]).unwrap());
+    assert!(!game.discard_breaks_win(&[0, 2]).unwrap());
+    assert!(!game.discard_breaks_win(&[usize::MAX]).unwrap());
+}

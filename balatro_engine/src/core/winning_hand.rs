@@ -9,27 +9,45 @@ pub(crate) struct ScoredHand {
 }
 
 impl Game {
-    /// Score every legal subset. An uncertain candidate makes the maximum
-    /// uncertain too, so leave the whole question unlabelled in that case.
-    pub(crate) fn certain_hand_scores(&self) -> Result<Option<Vec<ScoredHand>>, DecisionError> {
+    /// Visit every legal subset score in the same size/lexicographic order as
+    /// `certain_hand_scores`. Returning `false` from `visit` stops the search.
+    /// Concealed inputs yield no certified scores.
+    fn for_each_legal_subset(
+        &self,
+        mut visit: impl FnMut(Vec<usize>, u64, bool) -> bool,
+    ) -> Result<(), DecisionError> {
         if self.decision_point() != DecisionPoint::PlayingHand {
             return Err(DecisionError::InvalidPhase);
         }
         if self.concealed_scoring_inputs() {
-            return Ok(None);
+            return Ok(());
         }
-        let mut scores = Vec::new();
         for size in 1..=5.min(self.hand.cards().len()) {
             for targets in (0..self.hand.cards().len()).combinations(size) {
                 if let Some((score, certain)) = self.selection_score(&targets) {
-                    if !certain {
-                        return Ok(None);
+                    if !visit(targets, score, certain) {
+                        return Ok(());
                     }
-                    scores.push(ScoredHand { targets, score });
                 }
             }
         }
-        Ok((!scores.is_empty()).then_some(scores))
+        Ok(())
+    }
+
+    /// Score every legal subset. An uncertain candidate makes the maximum
+    /// uncertain too, so leave the whole question unlabelled in that case.
+    pub(crate) fn certain_hand_scores(&self) -> Result<Option<Vec<ScoredHand>>, DecisionError> {
+        let mut scores = Vec::new();
+        let mut all_certain = true;
+        self.for_each_legal_subset(|targets, score, certain| {
+            if !certain {
+                all_certain = false;
+                return false;
+            }
+            scores.push(ScoredHand { targets, score });
+            true
+        })?;
+        Ok((all_certain && !scores.is_empty()).then_some(scores))
     }
 
     fn concealed_scoring_inputs(&self) -> bool {
@@ -78,24 +96,43 @@ impl Game {
         &self,
         needed: u64,
     ) -> Result<Option<Vec<usize>>, DecisionError> {
-        if self.decision_point() != DecisionPoint::PlayingHand {
-            return Err(DecisionError::InvalidPhase);
+        let mut found = None;
+        self.for_each_legal_subset(|indices, score, certain| {
+            // Random outcomes (including stochastic Joker effects) cannot
+            // certify a win, even when this particular seed would succeed.
+            if certain && score >= needed {
+                found = Some(indices);
+                false
+            } else {
+                true
+            }
+        })?;
+        Ok(found)
+    }
+
+    /// Whether every certified winning subset uses at least one discarded
+    /// index, and at least one certified win exists. Invalid discard targets
+    /// report false so callers can still let the ordinary action reject them.
+    pub(crate) fn discard_breaks_win(&self, targets: &[usize]) -> Result<bool, DecisionError> {
+        if targets.is_empty()
+            || targets.len() > 5
+            || !crate::core::selection::valid_indices(targets, self.hand.cards().len())
+        {
+            return Ok(false);
         }
-        if self.concealed_scoring_inputs() {
-            return Ok(None);
-        }
-        for size in 1..=5.min(self.hand.cards().len()) {
-            for indices in (0..self.hand.cards().len()).combinations(size) {
-                // Random outcomes (including stochastic Joker effects) cannot
-                // certify a win, even when this particular seed would succeed.
-                if self
-                    .selection_score(&indices)
-                    .is_some_and(|(score, certain)| certain && score >= needed)
-                {
-                    return Ok(Some(indices));
+        let needed = self.remaining_blind_score();
+        let mut has_winner = false;
+        let mut destroys_all = true;
+        self.for_each_legal_subset(|indices, score, certain| {
+            if certain && score >= needed {
+                has_winner = true;
+                if !indices.iter().any(|index| targets.contains(index)) {
+                    destroys_all = false;
+                    return false;
                 }
             }
-        }
-        Ok(None)
+            true
+        })?;
+        Ok(has_winner && destroys_all)
     }
 }

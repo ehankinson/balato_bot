@@ -99,12 +99,14 @@ class ActionTrace:
     command: Command
     choices: tuple[Choice, ...]
     source_known: bool
+    blind_advice: tuple[float, ...] | None = None
 
     def to_state(self):
         """Tensor/primitive payload suitable for weights-only checkpoint loading."""
         return {
             "command": asdict(self.command),
             "source_known": self.source_known,
+            "blind_advice": self.blind_advice,
             "choices": [
                 {
                     "stage": c.stage,
@@ -146,6 +148,7 @@ class ActionTrace:
                 for c in state["choices"]
             ),
             state["source_known"],
+            state["blind_advice"],
         )
 
 
@@ -169,13 +172,17 @@ def _distribution(logits, mask):
     return Categorical(logits=logits.masked_fill(~mask, float("-inf")))
 
 
-def decode_action(model, output, game, observation, stochastic=True, game_index=0):
+def decode_action(
+    model, output, game, observation, stochastic=True, game_index=0, *, select=None
+):
     choices, log_probs, entropies = [], [], []
 
     def choose(stage, collection, logits, mask, prefix=(), known=None):
         distribution = _distribution(logits, mask)
         selected = int(
-            distribution.sample() if stochastic else distribution.logits.argmax()
+            select(distribution.probs, mask)
+            if select is not None
+            else distribution.sample() if stochastic else distribution.logits.argmax()
         )
         token = torch.tensor(selected, device=logits.device)
         log_probs.append(distribution.log_prob(token))
@@ -420,7 +427,7 @@ def decode_agent_batch(agent, games, observations, active, stochastic=True):
     values = torch.zeros(count, device=device)
     traces = [None] * count
     for policy, selected, batch in agent.decision_batches(observations, np.flatnonzero(active)):
-        output = policy(batch)
+        output, messages = agent.decision_output(policy, batch)
         decoded = decode_action_batch(
             policy, output, games, batch, np.ones(len(batch), dtype=bool),
             stochastic, game_slots=np.asarray(selected, dtype=np.int32),
@@ -429,8 +436,9 @@ def decode_agent_batch(agent, games, observations, active, stochastic=True):
         logs = logs.index_copy(0, index, decoded.log_probs)
         entropy = entropy.index_copy(0, index, decoded.entropies)
         values = values.index_copy(0, index, output.value)
-        for slot, trace in zip(selected, decoded.traces, strict=True):
-            traces[slot] = trace
+        for i, slot in enumerate(selected):
+            trace = decoded.traces[i]
+            traces[slot] = replace(trace, blind_advice=messages[i]) if i in messages else trace
     commands = pack_commands([trace.command if trace else None for trace in traces])
     return BatchDecoded(commands, tuple(traces), logs, entropy), values
 

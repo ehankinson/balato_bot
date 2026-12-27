@@ -27,8 +27,14 @@ class ModelConfig:
     depth: int = 2
     use_hand_head: bool = False
     deck_tokens: int = 0
+    use_blind_advice: bool = False
+    use_action_value: bool = False
 
     def __post_init__(self):
+        if type(self.use_action_value) is not bool:
+            raise ValueError("use_action_value must be a boolean")
+        if type(self.use_blind_advice) is not bool:
+            raise ValueError("use_blind_advice must be a boolean")
         if type(self.deck_tokens) is not int or self.deck_tokens < 0:
             raise ValueError("deck_tokens must be a nonnegative integer")
         if type(self.use_hand_head) is not bool:
@@ -306,6 +312,10 @@ class GamePolicy(nn.Module):
         self.history = nn.GRUCell(width, width)
         from simulation.hand_ranking import HandHead
 
+        if config.use_action_value:
+            self.action_value_head = nn.Sequential(
+                nn.Linear(2 * width, width), nn.SiLU(), nn.Linear(width, 1)
+            )
         self.hand_head = HandHead(width) if config.use_hand_head else None
         self.deck_encoder = (
             DeckEncoder(width, config.deck_tokens) if config.deck_tokens else None
@@ -654,6 +664,25 @@ class GamePolicy(nn.Module):
 
     def query(self, output, game, action):
         return torch.tanh(output.state[game] + self.action_embedding.weight[action])
+
+    def action_win_logits(self, output, commands):
+        """Estimate P(clear the target ante | public state, complete command)."""
+        from simulation.decoder import SOURCE_COLLECTIONS
+
+        if len(commands) != len(output.state):
+            raise ValueError("expected one action per observation")
+        vectors = []
+        for i, command in enumerate(commands):
+            query = self.query(output, i, command.kind)
+            if command.source is not None:
+                source = output.objects(i, SOURCE_COLLECTIONS[command.kind])
+                query = self.history(source[command.source], query)
+            collection = "jokers" if command.kind == 15 else "hand"
+            for slot in command.targets or command.order or ():
+                query = self.history(output.objects(i, collection)[slot], query)
+            vectors.append(query)
+        inputs = torch.cat((output.state, torch.stack(vectors)), dim=1)
+        return self.action_value_head(inputs).squeeze(-1)
 
     def source_logits(self, rows, query, known):
         return (rows * self.source_query(query).unsqueeze(-2)).sum(-1) / sqrt(
