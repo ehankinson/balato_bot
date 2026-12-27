@@ -1,9 +1,40 @@
+import subprocess
+import sys
 from hashlib import sha256
 
 import pytest
 import torch
 
 import benchmark_4070 as bench
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX file limits")
+def test_four_worker_benchmark_with_low_file_limit():
+    # Keep the reduced limit local to this test and its spawned workers.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import resource
+import benchmark_4070 as bench
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft == resource.RLIM_INFINITY or soft > 128:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, hard))
+bench.benchmark(episodes=8, repeats=1, threads=1, workers=4, cpu_only=True)
+""",
+        ],
+        cwd=bench.ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CPU gameplay warmup | 4 workers | starting" in result.stdout
+    assert "CPU gameplay trial 1/1" in result.stdout
+    assert "CPU PPO median" in result.stdout
 
 
 def test_pinned_ante1_benchmark_restores_optimizer_and_keeps_checkpoint():

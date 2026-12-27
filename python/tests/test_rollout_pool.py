@@ -49,6 +49,25 @@ def commands(episodes):
     ]
 
 
+def test_worker_snapshot_groups_weights_and_preserves_buffers(monkeypatch):
+    from simulation import rollout_pool
+
+    torch.manual_seed(37)
+    model = PairedPolicy(ModelConfig(16, 2, 1))
+    worker = PairedPolicy(model.config, model.limits)
+    for policy in (model, worker):
+        policy.register_buffer("counter", torch.tensor(0))
+        policy.register_buffer("empty", torch.empty(0, 2))
+    model.counter.fill_(2**40 + 1)
+    expected = {name: value.clone() for name, value in model.state_dict().items()}
+    monkeypatch.setattr(rollout_pool, "_worker_policy", worker)
+    packed = rollout_pool._pack_weights(model)
+    assert len(packed) == 2  # One float block, one integer block.
+    model.counter.zero_()
+    rollout_pool._load_worker_weights(packed)
+    torch.testing.assert_close(worker.state_dict(), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("workers, games", [(2, 5), (3, 5), (4, 2)])
 def test_parallel_rollouts_keep_game_order_and_use_current_weights(workers, games):
     torch.manual_seed(3)

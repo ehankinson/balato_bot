@@ -52,6 +52,9 @@ def collect(model, config, device, repeats):
         centralized=device == "cuda",
     ) as pool:
         for trial in range(repeats + 1):
+            label = f"trial {trial}/{repeats}" if trial else "warmup"
+            stage = f"{device.upper()} gameplay {label}"
+            print(f"{stage} | {config.rollout_workers} workers | starting", flush=True)
             synchronize(device)
             start = perf_counter()
             episodes = pool.collect(
@@ -68,6 +71,7 @@ def collect(model, config, device, repeats):
             )
             synchronize(device)
             times.append(perf_counter() - start)
+            print(f"{stage} | {times[-1]:.3f}s", flush=True)
             if trial < repeats:
                 del episodes
     decisions = sum(len(e.transitions) for e in episodes)

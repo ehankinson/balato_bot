@@ -529,6 +529,12 @@ on Windows and Linux. It includes its own checkpoint at
 `python/benchmarks/ante1-9200.pt` (82.7% fixed evaluation). No .env, manual
 model transfer, or trainer process is needed. All updates are discarded.
 
+The first progress line is the CPU gameplay warmup, even with
+`--cuda-rollouts`. The CPU workers receive the checkpoint weights in one
+shared block to limit open file descriptors. If worker startup fails, use
+`--workers 1` to bypass multiprocessing for a diagnostic run. This changes
+the CPU gameplay timing and the games used for PPO.
+
 The report is saved in `python/tmp/4070-benchmark.json`. For a short check,
 append `--episodes 16 --repeats 1`. For CPU-only hardware replace
 `--cuda-rollouts` with `--cpu-only`, which writes `python/tmp/cpu-benchmark.json`.

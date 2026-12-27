@@ -1,6 +1,7 @@
 """Roll out on CPU policy shards or a shared learner with native engine workers."""
 
 import itertools
+import math
 import signal
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -20,6 +21,29 @@ def _initialize_worker(model_config, limits):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     torch.set_num_threads(1)
     _worker_policy = PairedPolicy(model_config, limits).eval()
+
+
+def _pack_weights(model):
+    # Linux PyTorch can hold one file descriptor per shared storage. Send
+    # one storage per device/dtype instead of hundreds per worker task.
+    groups = {}
+    for name, tensor in model.state_dict().items():
+        groups.setdefault((tensor.device, tensor.dtype), {})[name] = tensor
+    packed = []
+    for group in groups.values():
+        shapes = {name: tensor.shape for name, tensor in group.items()}
+        flat = torch.cat([tensor.reshape(-1) for tensor in group.values()])
+        packed.append((shapes, flat.cpu()))
+    return packed
+
+
+def _load_worker_weights(packed):
+    state = {}
+    for shapes, flat in packed:
+        chunks = flat.split([math.prod(shape) for shape in shapes.values()])
+        for (name, shape), chunk in zip(shapes.items(), chunks, strict=True):
+            state[name] = chunk.view(shape)
+    _worker_policy.load_state_dict(state, strict=True)
 
 
 def _collect(
@@ -57,7 +81,7 @@ def _collect(
 
 
 def _collect_shard(
-    state_dict,
+    state,
     seed,
     seeds,
     decks,
@@ -71,7 +95,7 @@ def _collect_shard(
     boss_dataset,
     boss_abilities,
 ):
-    _worker_policy.load_state_dict(state_dict, strict=True)
+    _load_worker_weights(state)
     episodes = _collect(
         _worker_policy,
         seed,
@@ -107,7 +131,7 @@ def _collect_shard(
 def _evaluate_batch(state, seeds, decks, stake, horizon, options):
     from simulation.training_evaluation import evaluate_batch
 
-    _worker_policy.load_state_dict(state, strict=True)
+    _load_worker_weights(state)
     return evaluate_batch(
         _worker_policy, seeds, decks, stake, horizon, options
     )
@@ -116,7 +140,7 @@ def _evaluate_batch(state, seeds, decks, stake, horizon, options):
 def _compare_position(state, position, config, seed):
     from simulation.branches import compare_position
 
-    _worker_policy.load_state_dict(state, strict=True)
+    _load_worker_weights(state)
     return compare_position(_worker_policy, position, config, seed)
 
 
@@ -165,7 +189,7 @@ class RolloutPool:
         if self._executor is None:
             with torch.random.fork_rng(devices=[]):
                 return [compare_position(model, pos, config, seed) for pos, seed in jobs]
-        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        state = _pack_weights(model)
         futures = [
             self._executor.submit(_compare_position, state, pos, config, seed)
             for pos, seed in jobs
@@ -182,7 +206,7 @@ class RolloutPool:
         """Keep serial batch boundaries and seed order, returning compact outcomes."""
         if self._executor is None:
             raise RuntimeError("parallel evaluation requires an open worker pool")
-        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        state = _pack_weights(model)
         futures = [
             self._executor.submit(
                 _evaluate_batch,
@@ -241,7 +265,7 @@ class RolloutPool:
         count = min(self.workers, len(seeds))
         if count == 0:
             return []
-        state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+        state = _pack_weights(model)
         bounds = [len(seeds) * index // count for index in range(count + 1)]
         futures = [
             self._executor.submit(
