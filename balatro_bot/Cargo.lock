@@ -19,7 +19,6 @@ name = "balatro_engine"
 version = "0.1.0"
 dependencies = [
  "chacha20",
- "itertools",
  "rand",
  "strum",
  "strum_macros",

@@ -68,7 +68,7 @@ pub(crate) fn score_requirements(stake: Stakes, ante: u8, kind: BlindKind) -> f6
     match kind {
         BlindKind::Small => scores[0],
         BlindKind::Big => scores[1],
-        BlindKind::Boss(_) => scores[2]
+        BlindKind::Boss(_) => scores[2],
     }
 }
 

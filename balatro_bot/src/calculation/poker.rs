@@ -1,6 +1,6 @@
 use itertools::{Itertools, iproduct};
 
-use balatro_engine::{BASE_HAND_SCORES, Card, Deck, PokerHand, Rank, Suit};
+use balatro_engine::{Card, Deck, PokerHand, PokerHandData, Rank, Suit};
 use strum::IntoEnumIterator;
 
 const VALID_STRAIGHTS: [Rank; 14] = [
@@ -20,9 +20,9 @@ const VALID_STRAIGHTS: [Rank; 14] = [
     Rank::Ace,
 ];
 
-fn hand_value() -> [u32; 12] {
+fn hand_value(poker_table: &[PokerHandData; 12]) -> [u32; 12] {
     let mut hand_values = [0u32; 12];
-    for (index, hand) in BASE_HAND_SCORES.iter().enumerate() {
+    for (index, hand) in poker_table.iter().enumerate() {
         let score = (hand.chips * hand.mult) as u32;
         hand_values[index] = score;
     }

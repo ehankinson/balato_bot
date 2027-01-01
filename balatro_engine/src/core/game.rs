@@ -1,176 +1,19 @@
-use crate::core::blind::{BlindKind, BlindSkipError, BlindState, ScoreResult};
-use crate::core::blind_selector::BlindSelector;
-use crate::core::boss_blind::{FinisherBossBlindHistory, RegularBossBlindHistory};
-use crate::core::card::{Card, ScoringValues};
-use crate::core::consumable::{
-    ConsumableTarget, ConsumableUseError, ConsumableUseSource, DEFAULT_CONSUMABLE_PRICE,
-    DEFAULT_CONSUMABLE_SLOTS, OwnedConsumable,
-};
-use crate::core::deck::Deck;
-use crate::core::enums::{
-    ALL_RANKS, ALL_SUITS, BossBlinds, Consumable, Decks, Edition, Enhancement, Planet, PokerHand,
-    Seal, SkipTag, Spectral, Stakes, Tarot, Vouchers,
-};
-use crate::core::hand::{self, HandCard};
-use crate::core::joker::{
-    GeneratedConsumable, Joker, JokerContext, JokerEffect, JokerOperation, Jokers, TriggerEvent,
-    UpdateEvent,
-};
+use crate::core::blind::{Blind, BlindActionError, BlindKind, BlindSkipError};
+use crate::core::consumable::{ConsumableTarget, ConsumableUseError};
+use crate::core::enums::{BossBlinds, Decks, Stakes};
+use crate::core::game_state::GameState;
+use crate::core::joker_types::JokerEvent;
 use crate::core::pack::{PackError, PackOpening};
 use crate::core::shop::{ShopError, ShopState};
-use crate::core::tag::TagState;
-use crate::core::voucher::VoucherError;
-use chacha20::ChaCha12Rng;
-use rand::prelude::{IndexedRandom, SliceRandom};
-use rand::{RngExt, SeedableRng};
+use rand::RngExt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandScore {
-    pub level: u16,
-    pub chips: f64,
-    pub mult: f64,
-}
+#[cfg(test)]
+#[path = "tests/game_dealing.rs"]
+mod game_dealing_tests;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BlindPayout {
-    pub(crate) blind_reward: u8,
-    pub(crate) interest: i16,
-    pub(crate) hand_money: i16,
-    pub(crate) discard_money: i16,
-    pub(crate) total: i16,
-}
-
-pub const BASE_HAND_SCORES: [HandScore; 12] = [
-    HandScore {
-        level: 1,
-        chips: 5.0,
-        mult: 1.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 10.0,
-        mult: 2.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 30.0,
-        mult: 3.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 60.0,
-        mult: 7.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 120.0,
-        mult: 12.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 20.0,
-        mult: 2.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 30.0,
-        mult: 4.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 35.0,
-        mult: 4.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 40.0,
-        mult: 4.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 100.0,
-        mult: 8.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 140.0,
-        mult: 14.0,
-    },
-    HandScore {
-        level: 1,
-        chips: 160.0,
-        mult: 16.0,
-    },
-];
-
-/// Counters that persist across blind transitions and shop phases.
-pub(crate) struct GameCounters {
-    pub(crate) round: u32,
-    pub(crate) ante: u8,
-    pub(crate) life: i16,
-    pub(crate) cards_sold: u16,
-    pub(crate) tarot_cards_used: u32,
-    pub(crate) planet_cards_used: u32,
-    pub(crate) shop_rerolls: u32,
-    pub(crate) boss_rerolls_used: u32,
-    pub(crate) blinds_skipped: u32,
-    pub(crate) used_planets: u16,
-    pub(crate) sell_value_bonus: u8,
-    pub(crate) poker_hands_played: [u32; 12],
-    pub(crate) ante_eight_cleared: bool,
-}
-
-impl GameCounters {
-    fn new() -> GameCounters {
-        GameCounters {
-            round: 1,
-            ante: 1,
-            life: 1,
-            cards_sold: 0,
-            tarot_cards_used: 0,
-            planet_cards_used: 0,
-            shop_rerolls: 0,
-            boss_rerolls_used: 0,
-            blinds_skipped: 0,
-            used_planets: 0,
-            sell_value_bonus: 0,
-            poker_hands_played: [0; 12],
-            ante_eight_cleared: false,
-        }
-    }
-}
-
-pub struct GameState {
-    pub hands: u8,
-    pub dicards: u8,
-    pub(crate) blind: BlindState,
-    pub(crate) blind_selector: BlindSelector,
-    pub(crate) deck: Deck,
-    pub(crate) hand_size: i32,
-    pub(crate) starting_deck_size: u16,
-    pub(crate) composition_uncertain: bool,
-    pub(crate) jokers: Jokers,
-    pub(crate) money: i16,
-    pub(crate) interest_cap: i16,
-    pub(crate) consumable_capacity: usize,
-    pub(crate) shop_discount_percent: u8,
-    pub(crate) edition_rate_multiplier: u8,
-    pub(crate) boss_rerolls_per_ante: u8,
-    pub(crate) boss_reroll_unlimited: bool,
-    pub(crate) shop: ShopState,
-    pub(crate) vouchers: Vec<Vouchers>,
-    pub(crate) consumables: Vec<OwnedConsumable>,
-    pub(crate) last_consumable: Option<OwnedConsumable>,
-    pub(crate) hand_scores: Vec<HandScore>,
-    pub(crate) counters: GameCounters,
-    pub(crate) ox_target_hand: PokerHand,
-    pub(crate) ante_voucher: Option<Vouchers>,
-    pub(crate) tags: TagState,
-    pub(crate) tag_pack_openings: Vec<crate::core::pack::PackOpening>,
-    regular_boss_blinds: RegularBossBlindHistory,
-    finisher_boss_blinds: FinisherBossBlindHistory,
-    pub(crate) rng: ChaCha12Rng,
-}
+#[cfg(test)]
+#[path = "tests/deck_invariants.rs"]
+mod deck_invariant_tests;
 
 /// The point where the game is waiting for the next player or model decision.
 ///
@@ -257,1301 +100,10 @@ pub(crate) enum ActionError {
     InvalidAction,
     Decision(DecisionError),
     BlindSkip(BlindSkipError),
+    Blind(BlindActionError),
     Shop(ShopError),
     Pack(PackError),
     Consumable(ConsumableUseError),
-}
-
-impl GameState {
-    pub fn new(seed: u64) -> GameState {
-        GameState::with_deck(seed, Decks::Red)
-    }
-
-    pub(crate) fn with_deck(seed: u64, deck_type: Decks) -> GameState {
-        Self::with_rules(seed, deck_type, Stakes::White)
-    }
-
-    pub(crate) fn with_rules(seed: u64, deck_type: Decks, stake: Stakes) -> GameState {
-        let mut rng = ChaCha12Rng::seed_from_u64(seed);
-
-        let deck = Deck::new(deck_type, &mut rng);
-        let consumable_capacity =
-            DEFAULT_CONSUMABLE_SLOTS.saturating_sub(usize::from(deck_type == Decks::Nebula));
-
-        let mut state = GameState {
-            blind: BlindState::new(),
-            blind_selector: BlindSelector::empty(),
-            hand_size: if deck_type == Decks::Painted { 10 } else { 8 },
-            starting_deck_size: deck.size(),
-            composition_uncertain: false,
-            deck,
-            jokers: Jokers::new(),
-            money: 4,
-            interest_cap: 5,
-            consumable_capacity,
-            shop_discount_percent: 0,
-            edition_rate_multiplier: 1,
-            boss_rerolls_per_ante: 0,
-            boss_reroll_unlimited: false,
-            shop: ShopState::new(),
-            vouchers: Vec::new(),
-            consumables: Vec::new(),
-            last_consumable: None,
-            hand_scores: BASE_HAND_SCORES.to_vec(),
-            counters: GameCounters::new(),
-            ox_target_hand: PokerHand::HighCard,
-            ante_voucher: None,
-            tags: TagState::new(),
-            tag_pack_openings: Vec::new(),
-            regular_boss_blinds: RegularBossBlindHistory::new(),
-            finisher_boss_blinds: FinisherBossBlindHistory::new(),
-            rng,
-        };
-        state.blind.stake = stake;
-        state.blind.ante_scaling = if deck_type == Decks::Plasma { 2 } else { 1 };
-        state
-            .blind
-            .adjust_discards_per_blind(i8::from(deck_type == Decks::Red));
-        if stake as u8 >= Stakes::Blue as u8 {
-            state.blind.adjust_discards_per_blind(-1);
-        }
-        if deck_type == Decks::Blue {
-            state.blind.adjust_hands_per_blind(1);
-        }
-        if deck_type == Decks::Black {
-            state.blind.adjust_hands_per_blind(-1);
-            state.jokers.increase_capacity(1);
-        }
-        if deck_type == Decks::Painted {
-            state.jokers.decrease_capacity(1);
-        }
-        match deck_type {
-            Decks::Yellow => state.money += 10,
-            Decks::Magic => {
-                state.redeem_voucher(Vouchers::CrystalBall).unwrap();
-                state
-                    .add_consumable(Consumable::Tarot(Tarot::Fool))
-                    .unwrap();
-                state
-                    .add_consumable(Consumable::Tarot(Tarot::Fool))
-                    .unwrap();
-            }
-            Decks::Nebula => {
-                state.redeem_voucher(Vouchers::Telescope).unwrap();
-            }
-            Decks::Ghost => {
-                state
-                    .add_consumable(Consumable::Spectral(Spectral::Hex))
-                    .unwrap();
-            }
-            Decks::Zodiac => {
-                for voucher in [
-                    Vouchers::TarotMerchant,
-                    Vouchers::PlanetMerchant,
-                    Vouchers::Overstock,
-                ] {
-                    state.redeem_voucher(voucher).unwrap();
-                }
-            }
-            _ => {}
-        }
-        state.shop.apply_deck_rules(deck_type);
-        state.blind.hands_remaining = state.blind.hands_per_blind;
-        state.blind.discards_remaining = state.blind.discards_per_blind;
-        state.regenerate_blind_selector();
-        state.roll_ante_voucher();
-        state
-    }
-
-    pub(crate) fn adjust_hand_size(&mut self, amount: i8) {
-        self.hand_size = self.hand_size.saturating_add(i32::from(amount));
-    }
-
-    pub(crate) fn destroy_card(&mut self, entry: HandCard) -> Option<Card> {
-        self.composition_uncertain |= self.deck.card(entry.slot)?.is_face_down();
-        self.deck.remove_card_from_deck(entry)
-    }
-
-    /// A view of cards already drawn and no longer held; no discard pile is stored.
-    pub(crate) fn discarded_cards(&self, hand: &[HandCard]) -> Vec<&Card> {
-        self.deck
-            .card_slots()
-            .filter(|(slot, _)| {
-                !self.deck.draw_order().contains(slot)
-                    && !hand.iter().any(|entry| entry.slot == *slot)
-            })
-            .map(|(_, card)| card)
-            .collect()
-    }
-
-    pub(crate) fn hand_size(&self) -> i64 {
-        i64::from(self.hand_size)
-            + i64::from(self.blind.hand_size_modifier)
-            + self.jokers.hand_size_modifier()
-    }
-
-    pub(crate) fn consumable_capacity(&self) -> usize {
-        self.consumable_capacity
-            + self
-                .consumables
-                .iter()
-                .filter(|owned| owned.negative)
-                .count()
-    }
-
-    pub(crate) fn joker_capacity(&self) -> usize {
-        self.jokers.capacity()
-    }
-
-    pub(crate) fn empty_joker_slots(&self) -> usize {
-        self.joker_capacity()
-            .saturating_sub(self.jokers.as_slice().len())
-    }
-
-    pub(crate) fn has_showman(&self) -> bool {
-        self.jokers.modifiers().showman
-    }
-
-    pub(crate) fn joker_has_room(&self) -> bool {
-        self.jokers.as_slice().len() < self.joker_capacity()
-    }
-
-    pub(crate) fn hands_per_blind(&self) -> u8 {
-        self.blind.hands_per_blind
-    }
-
-    pub(crate) fn discards_per_blind(&self) -> u8 {
-        self.blind.discards_per_blind
-    }
-
-    pub(crate) fn begin_blind(&mut self) {
-        self.begin_blind_as(BlindKind::Small);
-    }
-
-    pub(crate) fn begin_random_boss_blind(&mut self) -> BossBlinds {
-        let boss = self.random_boss_blind();
-        self.begin_blind_as(BlindKind::Boss(boss));
-        boss
-    }
-
-    pub(crate) fn random_boss_blind(&mut self) -> BossBlinds {
-        let candidates: Vec<BossBlinds> = if self.counters.ante >= 8 && self.counters.ante % 8 == 0
-        {
-            BossBlinds::SHOWDOWN.to_vec()
-        } else {
-            BossBlinds::ALL
-                .into_iter()
-                .filter(|boss| boss.available_at_ante(self.counters.ante))
-                .collect()
-        };
-        let minimum = candidates
-            .iter()
-            .map(|boss| self.boss_appearances(*boss))
-            .min()
-            .expect("the boss blind pool must not be empty");
-        let least_seen = candidates
-            .into_iter()
-            .filter(|boss| self.boss_appearances(*boss) == minimum)
-            .collect::<Vec<_>>();
-        let boss = *least_seen
-            .choose(&mut self.rng)
-            .expect("the least-seen boss blind pool must not be empty");
-        self.increment_boss_appearances(boss);
-        boss
-    }
-
-    fn boss_appearances(&self, boss: BossBlinds) -> u16 {
-        if boss.is_showdown() {
-            self.finisher_boss_blinds.count(boss)
-        } else {
-            self.regular_boss_blinds.count(boss)
-        }
-    }
-
-    fn increment_boss_appearances(&mut self, boss: BossBlinds) {
-        if boss.is_showdown() {
-            self.finisher_boss_blinds.record(boss);
-        } else {
-            self.regular_boss_blinds.record(boss);
-        }
-    }
-
-    pub(crate) fn begin_blind_as(&mut self, kind: BlindKind) {
-        self.deck.clear_debuffs();
-        self.jokers.clear_blind_effects();
-        self.blind.begin(kind, self.counters.ante);
-        self.blind.hand_size_modifier += self.tags.take_juggle_hand_size();
-        self.update_jokers(UpdateEvent::RoundStarted);
-        self.update_jokers(UpdateEvent::BlindSelected {
-            is_boss: kind.is_boss(),
-        });
-        if kind.is_boss() && self.jokers.modifiers().disable_boss {
-            self.blind.disable_boss_ability();
-        }
-        if !self.blind.boss_ability_disabled {
-            if let BlindKind::Boss(boss) = kind {
-                match boss {
-                    BossBlinds::AmberAcorn => {
-                        for joker in self.jokers.as_mut_slice() {
-                            joker.set_face_down(true);
-                        }
-                        self.jokers.shuffle(&mut self.rng);
-                    }
-                    BossBlinds::CrimsonHeart => {
-                        self.jokers.disable_random(&mut self.rng);
-                    }
-                    _ => {}
-                }
-                if matches!(
-                    boss,
-                    BossBlinds::Water
-                        | BossBlinds::Manacle
-                        | BossBlinds::Needle
-                        | BossBlinds::Wall
-                        | BossBlinds::VioletVessel
-                        | BossBlinds::AmberAcorn
-                        | BossBlinds::CrimsonHeart
-                        | BossBlinds::VerdantLeaf
-                ) {
-                    self.notify_boss_ability(false);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn begin_next_ante(&mut self) {
-        self.counters.ante = self.counters.ante.saturating_add(1);
-        self.counters.boss_rerolls_used = 0;
-        self.deck.clear_play_history();
-        self.regenerate_blind_selector();
-        self.roll_ante_voucher();
-    }
-
-    pub(crate) fn regenerate_blind_selector(&mut self) {
-        self.blind_selector = BlindSelector::generate(self);
-    }
-
-    pub(crate) fn skip_blind(
-        &mut self,
-        kind: BlindKind,
-    ) -> Result<crate::core::enums::SkipTag, BlindSkipError> {
-        if kind.is_boss() {
-            return Err(BlindSkipError::BossBlindCannotBeSkipped);
-        }
-
-        let tag = match kind {
-            BlindKind::Small => self
-                .blind_selector
-                .small()
-                .skip_tag
-                .expect("small blinds have skip tags"),
-            BlindKind::Big => self
-                .blind_selector
-                .big()
-                .skip_tag
-                .expect("big blinds have skip tags"),
-            BlindKind::Boss(_) => unreachable!("boss blind skips are rejected above"),
-        };
-        self.counters.blinds_skipped = self.counters.blinds_skipped.saturating_add(1);
-        let mut tags = std::mem::take(&mut self.tags);
-        tags.gain(tag, self);
-        let openings = tags.open_free_packs(self);
-        self.tag_pack_openings.extend(openings);
-        self.tags = tags;
-        Ok(tag)
-    }
-
-    pub(crate) fn tag_pack_openings(&self) -> &[crate::core::pack::PackOpening] {
-        &self.tag_pack_openings
-    }
-
-    pub(crate) fn finish_blind(&mut self, hand: &[HandCard]) -> Option<BlindPayout> {
-        if self.blind.finished || (!self.blind.has_beaten_target() && !self.blind.prevent_death) {
-            return None;
-        }
-
-        self.blind.finished = true;
-        let is_boss = self.blind.kind.is_boss();
-        self.counters.ante_eight_cleared |= is_boss && self.blind.ante == 8;
-        self.update_jokers(UpdateEvent::BlindCompleted { is_boss });
-        if is_boss {
-            self.update_jokers(UpdateEvent::BossBlindCompleted);
-        }
-        self.update_jokers(UpdateEvent::RoundCompleted {
-            held_cards: &hand::resolve(hand, &self.deck),
-        });
-        self.money -= self.jokers.finish_round_stickers();
-        self.apply_held_round_effects(hand);
-        let blind_reward = self.blind.reward();
-        let green = self.deck.deck_type() == Decks::Green;
-        let interest = if green {
-            0
-        } else {
-            (self.money.max(0) / 5).min(self.interest_cap)
-        };
-        let hand_money = i16::from(self.blind.hands_remaining) * if green { 2 } else { 1 };
-        let discard_money = if green {
-            i16::from(self.blind.discards_remaining)
-        } else {
-            0
-        };
-        let investment = if self.blind.kind.is_boss() {
-            let mut tags = std::mem::take(&mut self.tags);
-            let reward = i16::from(tags.take_investment()).saturating_mul(25);
-            self.tags = tags;
-            reward
-        } else {
-            0
-        };
-        let total = i16::from(blind_reward) + interest + investment + hand_money + discard_money;
-        self.money += total;
-        self.counters.round += 1;
-        if is_boss && self.deck.deck_type() == Decks::Anaglyph {
-            self.materialize_generated_effects(
-                &[JokerOperation::AddDoubleTag { count: 1 }],
-                &mut [],
-                None,
-            );
-        }
-        self.deck.clear_debuffs();
-        self.jokers.clear_blind_effects();
-        if is_boss {
-            self.ox_target_hand = self.most_played_hand().unwrap_or(PokerHand::HighCard);
-            self.deck.clear_play_history();
-        }
-        Some(BlindPayout {
-            blind_reward,
-            interest,
-            hand_money,
-            discard_money,
-            total,
-        })
-    }
-
-    fn roll_ante_voucher(&mut self) {
-        let available = Vouchers::ALL
-            .iter()
-            .copied()
-            .filter(|voucher| self.can_redeem_voucher(*voucher))
-            .collect::<Vec<_>>();
-        let lowest_available_tier = available.iter().map(|voucher| voucher.tier()).min();
-        self.ante_voucher = available
-            .into_iter()
-            .filter(|voucher| Some(voucher.tier()) == lowest_available_tier)
-            .collect::<Vec<_>>()
-            .choose(&mut self.rng)
-            .copied();
-    }
-
-    pub(crate) fn has_voucher(&self, voucher: Vouchers) -> bool {
-        self.vouchers.contains(&voucher)
-    }
-
-    fn card_probability_roll(&mut self, probability: f64) -> bool {
-        let probability = probability * f64::from(self.jokers.modifiers().probability_multiplier);
-        probability >= 1.0 || self.rng.random_bool(probability)
-    }
-
-    pub(crate) fn played_card_values(&mut self, card: &Card) -> ScoringValues {
-        let mut values = card.scoring_values;
-        if card.is_debuffed() {
-            return ScoringValues::default();
-        }
-        if card.enhancement() == Enhancement::Lucky as u16 {
-            let mult_success = self.card_probability_roll(1.0 / 5.0);
-            let money_success = self.card_probability_roll(1.0 / 15.0);
-            if mult_success {
-                values.add_mult += 20.0;
-            }
-            if money_success {
-                self.money += 20;
-            }
-            if mult_success || money_success {
-                self.update_jokers(UpdateEvent::LuckyCardSucceeded);
-            }
-        }
-        if card.seal() == Seal::Gold as u16 {
-            self.money += 3;
-        }
-        values
-    }
-
-    fn apply_held_round_effects(&mut self, hand: &[HandCard]) {
-        let mime_repetitions = self.jokers.mime_count();
-        for card in hand::resolve(hand, &self.deck) {
-            if card.is_debuffed() {
-                continue;
-            }
-            let repetitions = usize::from(card.scoring_values.trigger) + mime_repetitions;
-            for _ in 0..repetitions {
-                if card.enhancement() == Enhancement::Gold as u16 {
-                    self.money += 3;
-                }
-                if card.seal() == Seal::Blue as u16 {
-                    if let Some(last_hand) = self.blind.current_hand {
-                        let planet = Planet::ALL
-                            .into_iter()
-                            .find(|&planet| {
-                                crate::core::consumable::planet_hand(planet) == last_hand
-                            })
-                            .expect("every poker hand has a Planet");
-                        self.add_generated_consumable(Consumable::Planet(planet));
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn planet_mult_multiplier(&self, hand: PokerHand) -> f32 {
-        if !self.has_voucher(Vouchers::Observatory) {
-            return 1.0;
-        }
-
-        let matching_planets = self
-            .consumables
-            .iter()
-            .filter(|consumable| {
-                matches!(consumable.consumable, Consumable::Planet(planet) if crate::core::consumable::planet_hand(planet) == hand)
-            })
-            .count() as i32;
-        1.5_f32.powi(matching_planets)
-    }
-
-    pub(crate) fn shop_price(&self, base_price: u16) -> u16 {
-        let remaining_percent = 100u32.saturating_sub(self.shop_discount_percent as u32);
-        if base_price == 0 {
-            return 0;
-        }
-        ((base_price as u32 * remaining_percent) / 100).max(1) as u16
-    }
-
-    pub(crate) fn redeem_voucher(&mut self, voucher: Vouchers) -> Result<(), VoucherError> {
-        crate::core::voucher::redeem(self, voucher)
-    }
-
-    pub(crate) fn validate_voucher_purchase(&self, index: usize) -> Result<(), ShopError> {
-        let (voucher, price) = if index == 0 {
-            let offer = self.shop.voucher.as_ref().ok_or(ShopError::InvalidOffer)?;
-            (offer.voucher, offer.price)
-        } else {
-            let offer = self
-                .shop
-                .extra_vouchers
-                .get(index - 1)
-                .ok_or(ShopError::InvalidOffer)?;
-            (offer.voucher, offer.price)
-        };
-        if self.vouchers.contains(&voucher) {
-            return Err(ShopError::VoucherAlreadyOwned);
-        }
-        let price = self.shop_price(price);
-        crate::core::shop::require_funds(self, price)?;
-        if !self.can_redeem_voucher(voucher) {
-            return Err(ShopError::VoucherPrerequisiteMissing);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn buy_voucher(&mut self, index: usize) -> Result<(), ShopError> {
-        self.validate_voucher_purchase(index)?;
-        let offer = if index == 0 {
-            self.shop.voucher.as_ref().unwrap()
-        } else {
-            &self.shop.extra_vouchers[index - 1]
-        };
-        let voucher = offer.voucher;
-        let price = self.shop_price(offer.price);
-
-        self.redeem_voucher(voucher).map_err(|error| match error {
-            VoucherError::AlreadyOwned => ShopError::VoucherAlreadyOwned,
-            VoucherError::PrerequisiteMissing => ShopError::VoucherPrerequisiteMissing,
-        })?;
-        if index == 0 {
-            self.shop.voucher.take();
-        } else {
-            self.shop.extra_vouchers.remove(index - 1);
-        }
-        self.money -= price as i16;
-
-        if matches!(voucher, Vouchers::Overstock | Vouchers::OverstockPlus) {
-            let mut shop = std::mem::replace(&mut self.shop, ShopState::new());
-            shop.refill_base_items(self);
-            self.shop = shop;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn can_redeem_voucher(&self, voucher: Vouchers) -> bool {
-        crate::core::voucher::can_redeem(self, voucher)
-    }
-
-    pub(crate) fn deck_size(&self) -> u16 {
-        self.deck.size()
-    }
-
-    pub(crate) fn starting_deck_size(&self) -> u16 {
-        self.starting_deck_size
-    }
-
-    pub(crate) fn most_played_hand(&self) -> Option<PokerHand> {
-        // Ties prefer the stronger hand, as the game's hand ordering does.
-        [
-            PokerHand::HighCard,
-            PokerHand::Pair,
-            PokerHand::TwoPair,
-            PokerHand::ThreeOfAKind,
-            PokerHand::Straight,
-            PokerHand::Flush,
-            PokerHand::FullHouse,
-            PokerHand::FourOfAKind,
-            PokerHand::StraightFlush,
-            PokerHand::FiveOfAKind,
-            PokerHand::FlushHouse,
-            PokerHand::FlushFive,
-        ]
-        .into_iter()
-        .enumerate()
-        .filter(|(_, hand)| self.counters.poker_hands_played[*hand as usize - 1] > 0)
-        .max_by_key(|(strength, hand)| {
-            (
-                self.counters.poker_hands_played[*hand as usize - 1],
-                *strength,
-            )
-        })
-        .map(|(_, hand)| hand)
-    }
-
-    pub(crate) fn hand_score(&self, hand: PokerHand) -> HandScore {
-        self.hand_scores[hand as usize - 1]
-    }
-
-    pub(crate) fn upgrade_hand_score(&mut self, hand: PokerHand, chips: u16, mult: u16) {
-        let score = &mut self.hand_scores[hand as usize - 1];
-        score.level = score.level.saturating_add(1);
-        score.chips = score.chips.saturating_add(chips);
-        score.mult = score.mult.saturating_add(mult);
-    }
-
-    pub(crate) fn downgrade_hand_score(&mut self, hand: PokerHand) -> bool {
-        let score = &mut self.hand_scores[hand as usize - 1];
-        let base = BASE_HAND_SCORES[hand as usize - 1];
-        if score.level <= 1 {
-            return false;
-        }
-        score.level -= 1;
-        let (chips, mult) = crate::core::consumable::planet_upgrade_values(hand);
-        score.chips = score.chips.saturating_sub(chips).max(base.chips);
-        score.mult = score.mult.saturating_sub(mult).max(base.mult);
-        true
-    }
-
-    pub(crate) fn upgrade_all_hand_scores(&mut self) {
-        for hand in [
-            PokerHand::HighCard,
-            PokerHand::Pair,
-            PokerHand::ThreeOfAKind,
-            PokerHand::FourOfAKind,
-            PokerHand::FiveOfAKind,
-            PokerHand::TwoPair,
-            PokerHand::Straight,
-            PokerHand::Flush,
-            PokerHand::FullHouse,
-            PokerHand::StraightFlush,
-            PokerHand::FlushHouse,
-            PokerHand::FlushFive,
-        ] {
-            let (chips, mult) = crate::core::consumable::planet_upgrade_values(hand);
-            self.upgrade_hand_score(hand, chips, mult);
-        }
-    }
-
-    pub(crate) fn add_consumable(
-        &mut self,
-        consumable: Consumable,
-    ) -> Result<(), ConsumableUseError> {
-        self.add_owned_consumable(OwnedConsumable::new(consumable, DEFAULT_CONSUMABLE_PRICE))
-    }
-
-    pub(crate) fn add_negative_consumable(
-        &mut self,
-        consumable: Consumable,
-    ) -> Result<(), ConsumableUseError> {
-        self.add_owned_consumable(OwnedConsumable::negative(
-            consumable,
-            DEFAULT_CONSUMABLE_PRICE,
-        ))
-    }
-
-    pub(crate) fn add_owned_consumable(
-        &mut self,
-        mut consumable: OwnedConsumable,
-    ) -> Result<(), ConsumableUseError> {
-        if !consumable.negative && self.consumables.len() >= self.consumable_capacity() {
-            return Err(ConsumableUseError::NoCapacity);
-        }
-        consumable.apply_discount(self.shop_discount_percent);
-        self.consumables.push(consumable);
-        Ok(())
-    }
-
-    pub(crate) fn materialize_generated_effects(
-        &mut self,
-        operations: &[JokerOperation],
-        played_cards: &mut [HandCard],
-        mut held_hand: Option<&mut Vec<HandCard>>,
-    ) {
-        for operation in operations {
-            match *operation {
-                JokerOperation::AddPlayedCardChips { index, chips } => {
-                    self.deck
-                        .update_card(&mut played_cards[index], |card| {
-                            card.scoring_values_mut().chips += chips as f64;
-                        })
-                        .unwrap();
-                }
-                JokerOperation::CopyPlayedCard { index, count } => {
-                    for _ in 0..count {
-                        if let Some(card) = played_cards.get(index) {
-                            held_hand
-                                .as_deref_mut()
-                                .expect("a played-card copy requires the current hand")
-                                .push(
-                                    self.deck
-                                        .add_card(self.deck.card(card.slot).unwrap().clone()),
-                                );
-                            self.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
-                        }
-                    }
-                }
-                JokerOperation::GenerateJoker { rarity, count } => {
-                    for _ in 0..count {
-                        if self.joker_has_room() {
-                            if let Some(joker) = Joker::random_with_rarity(rarity, &mut self.rng) {
-                                self.jokers.add(joker);
-                            }
-                        }
-                    }
-                }
-                JokerOperation::CopyRandomOwnedJoker { count } => {
-                    for _ in 0..count {
-                        if self.joker_has_room() {
-                            if let Some(joker) =
-                                self.jokers.as_slice().choose(&mut self.rng).cloned()
-                            {
-                                self.jokers.add(joker);
-                            }
-                        }
-                    }
-                }
-                JokerOperation::GenerateConsumable { kind, count } => {
-                    for _ in 0..count {
-                        if !self.has_consumable_room() {
-                            break;
-                        }
-                        let pool = match kind {
-                            GeneratedConsumable::Tarot => Tarot::ALL
-                                .into_iter()
-                                .map(Consumable::Tarot)
-                                .collect::<Vec<_>>(),
-                            GeneratedConsumable::Planet => {
-                                Planet::ALL.into_iter().map(Consumable::Planet).collect()
-                            }
-                            GeneratedConsumable::Spectral => Spectral::ALL
-                                .into_iter()
-                                .map(Consumable::Spectral)
-                                .collect(),
-                        };
-                        let available = pool
-                            .iter()
-                            .copied()
-                            .filter(|candidate| {
-                                self.has_showman()
-                                    || !self
-                                        .consumables
-                                        .iter()
-                                        .any(|owned| owned.consumable == *candidate)
-                            })
-                            .collect::<Vec<_>>();
-                        // A fully exhausted Tarot pool falls back to The Fool in Balatro.
-                        let consumable =
-                            available
-                                .choose(&mut self.rng)
-                                .copied()
-                                .unwrap_or(match kind {
-                                    GeneratedConsumable::Tarot => Consumable::Tarot(Tarot::Fool),
-                                    GeneratedConsumable::Planet => {
-                                        Consumable::Planet(Planet::Pluto)
-                                    }
-                                    GeneratedConsumable::Spectral => {
-                                        Consumable::Spectral(Spectral::Familiar)
-                                    }
-                                });
-                        self.add_generated_consumable(consumable);
-                    }
-                }
-                JokerOperation::GenerateStoneCard { count } => {
-                    for _ in 0..count {
-                        let rank = *ALL_RANKS
-                            .choose(&mut self.rng)
-                            .expect("ranks are non-empty");
-                        let suit = *ALL_SUITS
-                            .choose(&mut self.rng)
-                            .expect("suits are non-empty");
-                        self.add_generated_card(Card::new(
-                            rank,
-                            suit,
-                            Enhancement::Stone,
-                            Edition::None,
-                            Seal::None,
-                        ));
-                    }
-                }
-                JokerOperation::GenerateSealedCard { count } => {
-                    for _ in 0..count {
-                        let rank = *ALL_RANKS
-                            .choose(&mut self.rng)
-                            .expect("ranks are non-empty");
-                        let suit = *ALL_SUITS
-                            .choose(&mut self.rng)
-                            .expect("suits are non-empty");
-                        let seal = *[Seal::Gold, Seal::Purple, Seal::Blue, Seal::Red]
-                            .choose(&mut self.rng)
-                            .expect("seals are non-empty");
-                        let mut card =
-                            Card::new(rank, suit, Enhancement::None, Edition::None, Seal::None);
-                        card.set_seal(seal);
-                        self.add_generated_card(card);
-                    }
-                }
-                JokerOperation::EnhancePlayedCard { index, enhancement } => {
-                    if let Some(entry) = played_cards.get_mut(index) {
-                        let card = self
-                            .deck
-                            .update_card(entry, |card| {
-                                card.set_enhancement(enhancement);
-                                card.clone()
-                            })
-                            .unwrap();
-                        self.update_jokers(UpdateEvent::CardEnhancementAdded { card: &card });
-                    }
-                }
-                JokerOperation::UpgradeHand { hand, levels } => {
-                    let (chips, mult) = crate::core::consumable::planet_upgrade_values(hand);
-                    for _ in 0..levels {
-                        self.upgrade_hand_score(hand, chips, mult);
-                    }
-                }
-                JokerOperation::CopyNegativeConsumable { count } => {
-                    for _ in 0..count {
-                        if let Some(consumable) = self.consumables.choose(&mut self.rng).copied() {
-                            let negative = OwnedConsumable::negative(
-                                consumable.consumable,
-                                consumable.original_price,
-                            );
-                            self.add_owned_consumable(negative)
-                                .expect("Negative consumables provide their own slot");
-                        }
-                    }
-                }
-                JokerOperation::AddDoubleTag { count } => {
-                    for _ in 0..count {
-                        let mut tags = std::mem::take(&mut self.tags);
-                        tags.gain(SkipTag::Double, self);
-                        self.tags = tags;
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn trigger_joker_at(
-        &mut self,
-        index: usize,
-        event: &TriggerEvent<'_>,
-        joker_count: u8,
-    ) -> crate::core::joker::JokerEffect {
-        let joker_capacity = self.jokers.capacity();
-        let modifiers = self.jokers.modifiers();
-        let most_played_hand = self.most_played_hand();
-        let consumable_slots = self
-            .consumable_capacity()
-            .saturating_sub(self.consumables.len());
-        let GameState {
-            blind,
-            deck,
-            hand_size,
-            starting_deck_size,
-            jokers,
-            money,
-            counters,
-            rng,
-            ..
-        } = self;
-        let mut context = JokerContext::from_parts(
-            blind,
-            deck,
-            money,
-            counters,
-            most_played_hand,
-            rng,
-            usize::from(joker_count),
-            joker_capacity,
-            consumable_slots,
-            modifiers,
-            hand_size,
-            *starting_deck_size,
-        );
-        jokers.trigger_at(index, event, &mut context, joker_count)
-    }
-
-    pub(crate) fn trigger_retrigger_joker_at(
-        &mut self,
-        index: usize,
-        event: &TriggerEvent<'_>,
-    ) -> u8 {
-        let joker_capacity = self.jokers.capacity();
-        let modifiers = self.jokers.modifiers();
-        let most_played_hand = self.most_played_hand();
-        let consumable_slots = self
-            .consumable_capacity()
-            .saturating_sub(self.consumables.len());
-        let joker_count = self.jokers.as_slice().len();
-        let GameState {
-            blind,
-            deck,
-            hand_size,
-            starting_deck_size,
-            jokers,
-            money,
-            counters,
-            rng,
-            ..
-        } = self;
-        let mut context = JokerContext::from_parts(
-            blind,
-            deck,
-            money,
-            counters,
-            most_played_hand,
-            rng,
-            joker_count,
-            joker_capacity,
-            consumable_slots,
-            modifiers,
-            hand_size,
-            *starting_deck_size,
-        );
-        jokers
-            .trigger_retrigger_at(index, event, &mut context)
-            .retriggers
-    }
-
-    pub(crate) fn apply_scoring_joker_effect(
-        &mut self,
-        effect: &crate::core::joker::JokerEffect,
-        played_cards: &mut [HandCard],
-        held_hand: &mut Vec<HandCard>,
-    ) {
-        let joker_capacity = self.jokers.capacity();
-        let modifiers = self.jokers.modifiers();
-        let most_played_hand = self.most_played_hand();
-        let consumable_slots = self
-            .consumable_capacity()
-            .saturating_sub(self.consumables.len());
-        let joker_count = self.jokers.as_slice().len();
-        {
-            let GameState {
-                blind,
-                deck,
-                hand_size,
-                starting_deck_size,
-                jokers,
-                money,
-                counters,
-                rng,
-                ..
-            } = self;
-            let mut context = JokerContext::from_parts(
-                blind,
-                deck,
-                money,
-                counters,
-                most_played_hand,
-                rng,
-                joker_count,
-                joker_capacity,
-                consumable_slots,
-                modifiers,
-                hand_size,
-                *starting_deck_size,
-            );
-            Jokers::apply_effect_in_context(effect, &mut context, jokers);
-        }
-        self.materialize_generated_effects(&effect.operations, played_cards, Some(held_hand));
-    }
-
-    fn add_generated_consumable(&mut self, consumable: Consumable) {
-        let _ = self.add_consumable(consumable);
-    }
-
-    fn has_consumable_room(&self) -> bool {
-        self.consumables.len() < self.consumable_capacity()
-    }
-
-    fn add_generated_card(&mut self, card: Card) {
-        self.deck.add_card_to_deck(card);
-        self.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
-    }
-
-    pub(crate) fn sell_joker(&mut self, index: usize) -> Option<u16> {
-        let joker = self.jokers.get(index)?;
-        if joker.is_eternal() {
-            return None;
-        }
-        let sell_value = joker.sell_value();
-        Jokers::dispatch_sale(self, index);
-        self.money = self.money.saturating_add(sell_value as i16);
-        self.update_jokers(UpdateEvent::AfterCardSold);
-        Some(sell_value as u16)
-    }
-
-    pub(crate) fn sell_consumable(&mut self, index: usize) -> Option<u16> {
-        let consumable = self.consumables.get(index).copied()?;
-        let sell_value = consumable.sell_value();
-        self.consumables.remove(index);
-        self.money = self.money.saturating_add(sell_value as i16);
-        self.update_jokers(UpdateEvent::AfterCardSold);
-        Some(sell_value)
-    }
-
-    pub(crate) fn use_consumable(
-        &mut self,
-        index: usize,
-        hand: &mut Vec<HandCard>,
-        target: ConsumableTarget,
-    ) -> Result<(), ConsumableUseError> {
-        let owned = self
-            .consumables
-            .get(index)
-            .copied()
-            .ok_or(ConsumableUseError::ConsumableNotFound)?;
-        owned.consumable.apply(
-            self,
-            hand,
-            &target,
-            ConsumableUseSource {
-                inventory_index: Some(index),
-            },
-        )?;
-
-        let used = self.consumables.remove(index);
-        self.record_consumable_use(used);
-        Ok(())
-    }
-
-    pub(crate) fn use_pack_consumable(
-        &mut self,
-        consumable: Consumable,
-        hand: &mut Vec<HandCard>,
-        target: &ConsumableTarget,
-    ) -> Result<(), ConsumableUseError> {
-        consumable.apply(self, hand, target, ConsumableUseSource::default())?;
-        self.record_consumable_use(OwnedConsumable::new(consumable, DEFAULT_CONSUMABLE_PRICE));
-        Ok(())
-    }
-
-    fn record_consumable_use(&mut self, used: OwnedConsumable) {
-        match used.consumable {
-            Consumable::Tarot(Tarot::Fool) => {}
-            Consumable::Tarot(_) | Consumable::Planet(_) => {
-                self.last_consumable = Some(used);
-            }
-            Consumable::Spectral(_) => {}
-        }
-
-        match used.consumable {
-            Consumable::Tarot(_) => {
-                self.counters.tarot_cards_used = self.counters.tarot_cards_used.saturating_add(1);
-                self.update_jokers(UpdateEvent::TarotCardUsed);
-            }
-            Consumable::Planet(_) => {
-                self.counters.planet_cards_used = self.counters.planet_cards_used.saturating_add(1);
-                if let Consumable::Planet(planet) = used.consumable {
-                    self.counters.used_planets |= planet.mask();
-                }
-                self.update_jokers(UpdateEvent::PlanetCardUsed);
-            }
-            Consumable::Spectral(_) => {}
-        }
-    }
-
-    pub(crate) fn apply_shop_discount_to_owned_items(&mut self) {
-        for joker in self.jokers.as_mut_slice() {
-            joker.apply_discount(self.shop_discount_percent);
-        }
-        for consumable in &mut self.consumables {
-            consumable.apply_discount(self.shop_discount_percent);
-        }
-    }
-
-    pub(crate) fn notify_boss_ability(&mut self, during_hand_scoring: bool) {
-        if self.blind.boss_ability_disabled {
-            return;
-        }
-        if let BlindKind::Boss(boss) = self.blind.kind {
-            self.trigger_jokers(TriggerEvent::BossBlindAbilityTriggered {
-                boss,
-                during_hand_scoring,
-            });
-        }
-    }
-
-    pub(crate) fn deal_cards(&mut self, hand: &mut Vec<HandCard>) {
-        let retained = hand.len();
-        let requested = (self.hand_size().max(0) as usize).saturating_sub(retained);
-        let amount = self.blind.draw_amount(requested);
-        hand.extend(self.deck.draw_cards(amount));
-        let modifiers = self.jokers.modifiers();
-        for index in 0..retained {
-            self.deck
-                .update_card(&mut hand[index], |card| {
-                    card.set_debuffed(self.blind.card_is_debuffed(card, modifiers));
-                })
-                .unwrap();
-        }
-        let mut draw_triggered = self.blind.serpent_draws && hand.len() > retained;
-        for index in retained..hand.len() {
-            self.deck
-                .update_card(&mut hand[index], |card| {
-                    self.blind
-                        .prepare_drawn_card(card, &mut self.rng, modifiers);
-                    draw_triggered |= card.is_face_down() || card.is_debuffed();
-                })
-                .unwrap();
-        }
-        if retained == 0 {
-            hand::sort(hand);
-        }
-        let old_forced = self.blind.forced_card_index;
-        self.blind.choose_forced_card(hand.len(), &mut self.rng);
-        draw_triggered |= self.blind.forced_card_index.is_some() && old_forced.is_none();
-        if self.blind.crimson_heart_prepped && !self.blind.boss_ability_disabled {
-            draw_triggered |= self.jokers.disable_random(&mut self.rng).is_some();
-            self.blind.crimson_heart_prepped = false;
-        }
-        if draw_triggered {
-            self.notify_boss_ability(false);
-        }
-    }
-
-    pub(crate) fn discard_selected_cards(
-        &mut self,
-        hand: &mut Vec<HandCard>,
-        positions: Vec<usize>,
-    ) -> Option<Vec<Card>> {
-        if self.blind.discards_remaining == 0 || positions.len() > 5 {
-            return None;
-        }
-        self.discard_selected_cards_with_action(hand, positions, true)
-    }
-
-    fn discard_selected_cards_with_action(
-        &mut self,
-        hand: &mut Vec<HandCard>,
-        positions: Vec<usize>,
-        counts_as_discard: bool,
-    ) -> Option<Vec<Card>> {
-        let old_forced = self.blind.forced_card_index;
-        let removed_positions = positions.clone();
-        let discarded = hand::select(hand, positions);
-        if discarded.is_empty() {
-            return None;
-        }
-
-        self.blind.forced_card_index = old_forced
-            .filter(|index| !removed_positions.contains(index))
-            .map(|index| {
-                index
-                    - removed_positions
-                        .iter()
-                        .filter(|&&position| position < index)
-                        .count()
-            });
-        let discarded_values = hand::resolve(&discarded, &self.deck);
-        for card in &discarded_values {
-            if !card.is_debuffed() && card.seal() == Seal::Purple as u16 {
-                self.materialize_generated_effects(
-                    &[JokerOperation::GenerateConsumable {
-                        kind: GeneratedConsumable::Tarot,
-                        count: 1,
-                    }],
-                    &mut [],
-                    None,
-                );
-            }
-        }
-        self.update_jokers(UpdateEvent::CardsDiscarded {
-            cards: &discarded_values,
-        });
-        let effect = self.trigger_jokers(TriggerEvent::Discard {
-            cards: &discarded_values,
-            is_discard_action: counts_as_discard,
-        });
-        if effect.destroy_discarded_card {
-            self.destroy_card(discarded[0]);
-            self.update_jokers(UpdateEvent::CardDestroyed {
-                card: &discarded_values[0],
-            });
-        }
-        self.update_jokers(UpdateEvent::DiscardActionCompleted);
-        if counts_as_discard {
-            self.blind.record_discard();
-            self.deal_cards(hand);
-        }
-        Some(discarded_values)
-    }
-
-    pub(crate) fn apply_hook_discard(&mut self, hand: &mut Vec<HandCard>) -> Vec<Card> {
-        let amount = self.blind.forced_discard_count().min(hand.len() as usize);
-        if amount == 0 {
-            return Vec::new();
-        }
-
-        let mut positions = (0..hand.len() as usize).collect::<Vec<_>>();
-        positions.shuffle(&mut self.rng);
-        positions.truncate(amount);
-        positions.sort_unstable();
-        self.discard_selected_cards_with_action(hand, positions, false)
-            .map(|discarded| {
-                self.notify_boss_ability(false);
-                discarded
-            })
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn play_hand(
-        &mut self,
-        hand: &mut Vec<HandCard>,
-        mut selected_positions: Vec<usize>,
-    ) -> Option<ScoreResult> {
-        selected_positions.sort_unstable();
-        let selected_indices = selected_positions.iter().copied().collect::<Vec<_>>();
-        let mut played_cards = Vec::new();
-        let score =
-            crate::core::blind::execute_hand(self, hand, &selected_indices, &mut played_cards)?;
-        if played_cards.is_empty() {
-            return None;
-        }
-        let scoring_card_indices = selected_indices
-            .iter()
-            .enumerate()
-            .filter_map(|(index, hand_index)| {
-                score
-                    .scoring_data
-                    .scoring_played_cards
-                    .iter()
-                    .any(|card| card.index == *hand_index)
-                    .then_some(index)
-            })
-            .collect::<Vec<_>>();
-        self.update_jokers(UpdateEvent::HandCompleted {
-            played_cards: &hand::resolve(&played_cards, &self.deck),
-            scoring_card_indices: &scoring_card_indices,
-            hand_type: Some(score.hand),
-            hands_remaining: self.blind.hands_remaining,
-        });
-        // Glass rolls once per scoring card, after its complete scoring/retrigger sequence.
-        for (index, entry) in played_cards.into_iter().enumerate() {
-            let card = self.deck.card(entry.slot).unwrap().clone();
-            if scoring_card_indices.contains(&index)
-                && !card.is_debuffed()
-                && card.enhancement() == Enhancement::Glass as u16
-                && self.card_probability_roll(1.0 / 4.0)
-            {
-                self.destroy_card(entry);
-                self.update_jokers(UpdateEvent::CardDestroyed { card: &card });
-            }
-        }
-        self.apply_hook_discard(hand);
-        self.blind.chips_scored = self
-            .blind
-            .chips_scored
-            .saturating_add(score.score.max(0.0) as u64);
-        // A winning/last hand ends with the cards actually held during that play.
-        if !self.blind.has_beaten_target() && self.blind.hands_remaining > 0 {
-            self.deal_cards(hand);
-        }
-        self.resolve_blind_end(hand);
-        Some(score)
-    }
-
-    pub(crate) fn resolve_blind_end(&mut self, hand: &mut Vec<HandCard>) {
-        if self.blind.finished {
-            return;
-        }
-        if !self.blind.has_beaten_target() && (self.blind.hands_remaining == 0 || hand.is_empty()) {
-            if !self.blind.prevent_death {
-                self.update_jokers(UpdateEvent::AfterPlayerDeath {
-                    chips_scored: self.blind.chips_scored,
-                    required_chips: self.blind.score_requirement,
-                });
-            }
-        }
-        if self.blind.has_beaten_target() || self.blind.prevent_death {
-            self.finish_blind(hand);
-            if self.blind.kind.is_boss() {
-                hand::update_all(hand, &mut self.deck, Card::clear_play_history);
-            }
-            hand::update_all(hand, &mut self.deck, |card| {
-                card.set_debuffed(false);
-                card.set_face_down(false);
-            });
-        }
-    }
-
-    pub(crate) fn trigger_jokers(&mut self, event: TriggerEvent<'_>) -> JokerEffect {
-        let joker_count = self.jokers.as_slice().len();
-        let joker_capacity = self.jokers.capacity();
-        let modifiers = self.jokers.modifiers();
-        let most_played_hand = self.most_played_hand();
-        let consumable_slots = self
-            .consumable_capacity()
-            .saturating_sub(self.consumables.len());
-        let effect = {
-            let GameState {
-                blind,
-                deck,
-                hand_size,
-                starting_deck_size,
-                jokers,
-                money,
-                counters,
-                rng,
-                ..
-            } = self;
-            let mut context = JokerContext::from_parts(
-                blind,
-                deck,
-                money,
-                counters,
-                most_played_hand,
-                rng,
-                joker_count,
-                joker_capacity,
-                consumable_slots,
-                modifiers,
-                hand_size,
-                *starting_deck_size,
-            );
-            jokers.trigger_in_context(event, &mut context)
-        };
-        self.materialize_generated_effects(&effect.operations, &mut [], None);
-        effect
-    }
-
-    pub(crate) fn update_jokers(&mut self, event: UpdateEvent<'_>) -> JokerEffect {
-        Jokers::dispatch_updates(self, event)
-    }
 }
 
 /// The runtime object that will coordinate phase transitions.
@@ -1566,7 +118,7 @@ pub(crate) const BOSS_REROLL_COST: u16 = 10;
 
 pub struct Game {
     pub(crate) state: GameState,
-    pub(crate) hand: Vec<HandCard>,
+    pub(crate) blind: Blind,
     decision_point: DecisionPoint,
     shop_active: bool,
     pending_pack: Option<PendingPack>,
@@ -1586,7 +138,7 @@ impl Game {
     pub(crate) fn with_rules(seed: u64, deck: Decks, stake: Stakes) -> Game {
         Game {
             state: GameState::with_rules(seed, deck, stake),
-            hand: Vec::new(),
+            blind: Blind::new(),
             decision_point: DecisionPoint::BlindSelection,
             shop_active: false,
             pending_pack: None,
@@ -1602,8 +154,16 @@ impl Game {
         &self.state
     }
 
-    pub(crate) fn hand(&self) -> &[HandCard] {
-        &self.hand
+    pub(crate) fn hand(&self) -> &[u16; 32] {
+        &self.state.hand
+    }
+
+    pub(crate) fn hands_remaining(&self) -> u8 {
+        self.state.hands_remaining(&self.blind)
+    }
+
+    pub(crate) fn discards_remaining(&self) -> u8 {
+        self.state.discards_remaining(&self.blind)
     }
 
     /// Advance automatic game work until the current decision boundary.
@@ -1647,7 +207,7 @@ impl Game {
                     return Err(ActionError::Decision(DecisionError::InvalidBlindChoice));
                 }
                 self.state
-                    .skip_blind(kind)
+                    .skip_blind(&mut self.blind, kind)
                     .map_err(ActionError::BlindSkip)?;
                 self.advance_blind_stage();
                 self.open_next_tag_pack();
@@ -1656,12 +216,20 @@ impl Game {
                 if self.decision_point != DecisionPoint::PlayingHand {
                     return Err(ActionError::InvalidPhase);
                 }
-                self.state
-                    .play_hand(&mut self.hand, positions)
+                let selected = crate::core::selection::mask_from_indices(&positions, 32)
                     .ok_or(ActionError::InvalidAction)?;
-                if self.state.blind.finished {
+                self.blind
+                    .execute_hand(selected, &mut self.state)
+                    .map_err(ActionError::Blind)?;
+                if self.state.boss_activated(BossBlinds::CeruleanBell) {
+                    self.state.forced_card_index = None;
+                }
+                self.execute_blind(true);
+                if self.blind.has_beaten_target() {
                     self.enter_shop().map_err(ActionError::Shop)?;
-                } else if self.state.blind.hands_remaining == 0 || self.hand.is_empty() {
+                } else if self.hands_remaining() == 0
+                    || crate::core::deck::Deck::hand_count(&self.state.hand) == 0
+                {
                     self.state.counters.life = 0;
                     self.decision_point = DecisionPoint::RunComplete;
                 }
@@ -1670,13 +238,18 @@ impl Game {
                 if self.decision_point != DecisionPoint::PlayingHand {
                     return Err(ActionError::InvalidPhase);
                 }
-                self.state
-                    .discard_selected_cards(&mut self.hand, positions)
+                let selected = crate::core::selection::mask_from_indices(&positions, 32)
                     .ok_or(ActionError::InvalidAction)?;
-                self.state.resolve_blind_end(&mut self.hand);
-                if self.state.blind.finished {
+                self.blind
+                    .execute_discard(&mut self.state, selected, true)
+                    .map_err(ActionError::Blind)?;
+                self.execute_blind(false);
+                let mut hand = self.state.hand;
+                self.state.resolve_blind_end(&mut self.blind, &mut hand);
+                self.state.hand = hand;
+                if self.blind.has_beaten_target() {
                     self.enter_shop().map_err(ActionError::Shop)?;
-                } else if self.hand.is_empty() {
+                } else if crate::core::deck::Deck::hand_count(&self.state.hand) == 0 {
                     self.state.counters.life = 0;
                     self.decision_point = DecisionPoint::RunComplete;
                 }
@@ -1684,7 +257,7 @@ impl Game {
             GameAction::BuyShopItem(index) => {
                 self.require_shop()?;
                 let mut shop = std::mem::replace(&mut self.state.shop, ShopState::new());
-                let result = shop.buy_item(index, &mut self.state);
+                let result = shop.buy_item(index, &mut self.state, &mut self.blind);
                 self.state.shop = shop;
                 result.map_err(ActionError::Shop)?;
             }
@@ -1698,14 +271,14 @@ impl Game {
                 crate::core::shop::require_funds(&self.state, reroll_cost)
                     .map_err(ActionError::Shop)?;
                 let mut shop = std::mem::replace(&mut self.state.shop, ShopState::new());
-                let result = shop.reroll(&mut self.state);
+                let result = shop.reroll(&mut self.state, &mut self.blind);
                 self.state.shop = shop;
                 result.map_err(ActionError::Shop)?;
             }
             GameAction::BuyPack(index) => {
                 self.require_shop()?;
                 let mut shop = std::mem::replace(&mut self.state.shop, ShopState::new());
-                let result = shop.buy_and_open_pack(index, &mut self.state);
+                let result = shop.buy_and_open_pack(index, &mut self.state, &mut self.blind);
                 self.state.shop = shop;
                 self.begin_pack(result.map_err(ActionError::Shop)?, DecisionPoint::Shop);
             }
@@ -1714,22 +287,30 @@ impl Game {
                     .as_mut()
                     .unwrap()
                     .opening
-                    .select(index, &mut self.state)
+                    .select(index, &mut self.state, &mut self.blind)
                     .map_err(ActionError::Pack)?;
                 self.finish_pack_if_done();
             }
             GameAction::UsePackConsumable { index, target } => {
                 let pending = self.pending_pack.as_mut().unwrap();
-                let mut empty = Vec::new();
+                let mut empty = [0; 32];
+                let mut active_hand = self.state.hand;
                 let hand = if pending.opening.has_hand() {
-                    &mut self.hand
+                    &mut active_hand
                 } else {
                     &mut empty
                 };
-                pending
-                    .opening
-                    .use_consumable(index, &target, &mut self.state, hand)
-                    .map_err(ActionError::Pack)?;
+                let result = pending.opening.use_consumable(
+                    index,
+                    &target,
+                    &mut self.state,
+                    &mut self.blind,
+                    hand,
+                );
+                if pending.opening.has_hand() {
+                    self.state.hand = active_hand;
+                }
+                result.map_err(ActionError::Pack)?;
                 self.finish_pack_if_done();
             }
             GameAction::SkipPack => {
@@ -1737,35 +318,49 @@ impl Game {
                     .as_mut()
                     .unwrap()
                     .opening
-                    .skip(&mut self.state)
+                    .skip(&mut self.state, &mut self.blind)
                     .map_err(ActionError::Pack)?;
                 self.finish_pack_if_done();
             }
             GameAction::UseConsumable { index, target } => {
                 if self.has_active_hand() {
-                    self.state
-                        .use_consumable(index, &mut self.hand, target)
-                        .map_err(ActionError::Consumable)?;
+                    let mut hand = self.state.hand;
+                    let result =
+                        self.state
+                            .use_consumable(index, &mut self.blind, &mut hand, target);
+                    self.state.hand = hand;
+                    result.map_err(ActionError::Consumable)?;
                 } else {
                     self.state
-                        .use_consumable(index, &mut Vec::new(), target)
+                        .use_consumable(index, &mut self.blind, &mut [0; 32], target)
                         .map_err(ActionError::Consumable)?;
                 }
                 if self.decision_point == DecisionPoint::PlayingHand {
-                    if self.hand.is_empty() && self.state.blind.hands_remaining > 0 {
-                        self.state.deal_cards(&mut self.hand);
+                    if self.state.hand.iter().all(|&card| card == 0) && self.hands_remaining() > 0 {
+                        self.deal_cards(false);
                     }
-                    let modifiers = self.state.jokers.modifiers();
-                    hand::update_all(&mut self.hand, &mut self.state.deck, |card| {
-                        card.set_debuffed(self.state.blind.card_is_debuffed(card, modifiers));
+                    let modifiers = self.state.joker_modifiers;
+                    let boss_disabled = self.state.boss_ability_disabled;
+                    let verdant_leaf_active = self.state.verdant_leaf_active;
+                    self.state.deck.update_hand(&mut self.state.hand, |card| {
+                        card.set_debuffed(self.blind.card_is_debuffed(
+                            card,
+                            self.state.active_blind,
+                            self.state.counters.ante,
+                            modifiers,
+                            boss_disabled,
+                            verdant_leaf_active,
+                        ));
                     });
-                    self.state
-                        .blind
-                        .choose_forced_card(self.hand.len(), &mut self.state.rng);
-                    self.state.resolve_blind_end(&mut self.hand);
-                    if self.state.blind.finished {
+                    self.state.choose_forced_card();
+                    let mut hand = self.state.hand;
+                    self.state.resolve_blind_end(&mut self.blind, &mut hand);
+                    self.state.hand = hand;
+                    if self.blind.has_beaten_target() {
                         self.enter_shop().map_err(ActionError::Shop)?;
-                    } else if self.hand.is_empty() || self.state.blind.hands_remaining == 0 {
+                    } else if crate::core::deck::Deck::hand_count(&self.state.hand) == 0
+                        || self.hands_remaining() == 0
+                    {
                         self.state.counters.life = 0;
                         self.decision_point = DecisionPoint::RunComplete;
                     }
@@ -1773,42 +368,49 @@ impl Game {
             }
             GameAction::SellJoker(index) => {
                 self.state
-                    .sell_joker(index)
+                    .sell_joker(&mut self.blind, index)
                     .ok_or(ActionError::InvalidAction)?;
                 if self.decision_point == DecisionPoint::PlayingHand {
-                    let modifiers = self.state.jokers.modifiers();
-                    hand::update_all(&mut self.hand, &mut self.state.deck, |card| {
-                        card.set_debuffed(self.state.blind.card_is_debuffed(card, modifiers));
+                    let modifiers = self.state.joker_modifiers;
+                    let boss_disabled = self.state.boss_ability_disabled;
+                    let verdant_leaf_active = self.state.verdant_leaf_active;
+                    self.state.deck.update_hand(&mut self.state.hand, |card| {
+                        card.set_debuffed(self.blind.card_is_debuffed(
+                            card,
+                            self.state.active_blind,
+                            self.state.counters.ante,
+                            modifiers,
+                            boss_disabled,
+                            verdant_leaf_active,
+                        ));
                     });
-                    if self.state.blind.boss_ability_disabled
-                        && self.hand.len() < self.state.hand_size().max(0) as usize
+                    if self.state.boss_ability_disabled
+                        && self.state.hand.iter().filter(|&&card| card != 0).count()
+                            < self.state.hand_size() as usize
                     {
-                        self.state.deal_cards(&mut self.hand);
+                        self.deal_cards(false);
                     }
                 }
             }
             GameAction::SellConsumable(index) => {
                 self.state
-                    .sell_consumable(index)
+                    .sell_consumable(&mut self.blind, index)
                     .ok_or(ActionError::InvalidAction)?;
             }
             GameAction::LeaveShop => {
                 self.leave_shop().ok_or(ActionError::InvalidPhase)?;
             }
             GameAction::ReorderJokers(order) => {
-                assert!(
-                    Jokers::reorder(&mut self.state, &order),
-                    "validated permutation"
-                );
+                assert!(self.state.jokers.reorder(&order), "validated permutation");
             }
             GameAction::ReorderHand(order) => {
-                let forced = self.state.blind.forced_card_index;
+                let forced = self.state.forced_card_index;
                 assert!(
-                    hand::reorder(&mut self.hand, &order),
+                    crate::core::deck::Deck::reorder_hand(&mut self.state.hand, &order),
                     "validated permutation"
                 );
                 if self.decision_point == DecisionPoint::PlayingHand {
-                    self.state.blind.forced_card_index =
+                    self.state.forced_card_index =
                         forced.and_then(|index| order.iter().position(|old| *old == index));
                 }
             }
@@ -1837,13 +439,12 @@ impl Game {
                     .is_some_and(|pending| pending.opening.has_hand()))
     }
 
-    pub(crate) fn active_hand(&self) -> Option<&[HandCard]> {
-        self.has_active_hand().then_some(&self.hand)
+    pub(crate) fn active_hand(&self) -> Option<&[u16; 32]> {
+        self.has_active_hand().then_some(&self.state.hand)
     }
 
     fn reconcile_hand(&mut self) {
-        let mut cards = std::mem::take(&mut self.hand);
-        hand::update_all(&mut cards, &mut self.state.deck, |card| {
+        self.state.deck.update_hand(&mut self.state.hand, |card| {
             card.set_face_down(false);
             card.set_debuffed(false);
         });
@@ -1853,10 +454,11 @@ impl Game {
     fn begin_pack(&mut self, opening: PackOpening, previous_state: DecisionPoint) {
         if opening.has_hand() {
             self.reconcile_hand();
-            let size = (i64::from(self.state.hand_size) + self.state.jokers.hand_size_modifier())
-                .max(0) as usize;
-            self.hand.extend(self.state.deck.draw_cards(size));
-            hand::sort(&mut self.hand);
+            let size = (u32::from(self.state.hand_size)
+                + u32::from(self.state.joker_modifiers.hand_size_bonus))
+            .saturating_sub(u32::from(self.state.joker_modifiers.hand_size_reduction))
+            .min(u32::from(u16::MAX)) as usize;
+            self.state.deck.deal_cards(&mut self.state.hand, size);
         }
         self.pending_pack = Some(PendingPack {
             opening,
@@ -1920,12 +522,167 @@ impl Game {
         };
     }
 
-    fn play_blind(&mut self, kind: BlindKind) {
-        self.hand.clear();
+    fn enter_blind(&mut self, kind: BlindKind) {
         self.state.deck.reset_draw_order();
         self.state.deck.shuffle(&mut self.state.rng);
-        self.state.begin_blind_as(kind);
-        self.state.deal_cards(&mut self.hand);
+        self.state.clear_joker_blind_effects();
+
+        let ante = self.state.counters.ante;
+        let stake = self.state.stake;
+        self.state.active_blind = kind;
+        self.blind.enter_blind(ante, kind, stake);
+        self.state.hand_size_bonus = 0;
+        self.state.hand_size_reduction = 0;
+        self.state.boss_ability_disabled = false;
+        self.state.first_action_taken = false;
+        self.state.forced_card_index = None;
+        self.state.verdant_leaf_active = false;
+
+        match kind {
+            BlindKind::Boss(BossBlinds::Manacle) => {
+                self.state.hand_size_reduction = 1;
+            }
+            BlindKind::Boss(BossBlinds::VerdantLeaf) => {
+                self.state.verdant_leaf_active = true;
+            }
+            _ => {}
+        }
+
+        if !self.state.joker_modifiers.disable_boss {
+            match kind {
+                BlindKind::Boss(BossBlinds::Water) => {
+                    self.blind.discards_used = i16::from(self.state.discards);
+                }
+                BlindKind::Boss(BossBlinds::Needle) => {
+                    self.blind.hands_used = i16::from(self.state.hands.saturating_sub(1));
+                }
+                _ => {}
+            }
+        }
+        self.state.hand_size_bonus = self
+            .state
+            .hand_size_bonus
+            .saturating_add(self.state.tags.take_juggle_hand_size());
+
+        self.state
+            .emit_joker_event(&mut self.blind, JokerEvent::RoundStarted);
+        self.state.emit_joker_event(
+            &mut self.blind,
+            JokerEvent::BlindSelected {
+                is_boss: kind.is_boss(),
+            },
+        );
+
+        if kind.is_boss() && self.state.joker_modifiers.disable_boss {
+            self.state.disable_boss_ability(&mut self.blind);
+        }
+
+        if !self.state.boss_ability_disabled && !self.state.joker_modifiers.disable_boss {
+            if let BlindKind::Boss(boss) = kind {
+                match boss {
+                    BossBlinds::AmberAcorn => {
+                        self.state.jokers.set_all_face_down(true);
+                        self.state.jokers.shuffle(&mut self.state.rng);
+                    }
+                    BossBlinds::CrimsonHeart => {
+                        self.state.disable_random_joker();
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let modifiers = self.state.joker_modifiers;
+        let boss_disabled = self.state.boss_ability_disabled || modifiers.disable_boss;
+        let verdant_leaf_active = self.state.verdant_leaf_active;
+        let pillar_played = if kind == BlindKind::Boss(BossBlinds::Pillar) && !boss_disabled {
+            self.state.deck.played_this_ante_mask()
+        } else {
+            0
+        };
+        let blind = &self.blind;
+        self.state
+            .deck
+            .update_debuffs(&mut self.state.hand, |slot, card| {
+                blind.card_is_debuffed(
+                    card,
+                    kind,
+                    ante,
+                    modifiers,
+                    boss_disabled,
+                    verdant_leaf_active,
+                ) || crate::core::deck::Deck::mask_has_slot(pillar_played, slot)
+            });
+        self.deal_cards(false);
+    }
+
+    fn execute_blind(&mut self, last_action_was_hand: bool) {
+        if last_action_was_hand && self.state.boss_activated(BossBlinds::CrimsonHeart) {
+            self.state.disable_random_joker();
+        }
+        self.state.first_action_taken = true;
+
+        if self.blind.has_beaten_target() || self.hands_remaining() == 0 {
+            return;
+        }
+        self.deal_cards(last_action_was_hand);
+    }
+
+    fn deal_cards(&mut self, last_action_was_hand: bool) {
+        let occupied = self.state.hand.iter().filter(|&&card| card != 0).count();
+        let normal_draw = (self.state.hand_size().min(32) as usize).saturating_sub(occupied);
+        let requested =
+            if self.state.boss_activated(BossBlinds::Serpent) && self.state.first_action_taken {
+                3
+            } else {
+                normal_draw
+            }
+            .min(32usize.saturating_sub(occupied));
+        let modifiers = self.state.joker_modifiers;
+        let positions = self
+            .state
+            .deck
+            .draw_into_empty(&mut self.state.hand, requested);
+        let kind = self.state.active_blind;
+        let ante = self.state.counters.ante;
+        let boss_disabled = self.state.boss_ability_disabled || modifiers.disable_boss;
+        let verdant_leaf_active = self.state.verdant_leaf_active;
+
+        for index in positions {
+            let slot = self.state.deck.hand_slots(&self.state.hand)[index]
+                .expect("drawn card has a deck slot");
+            let card = self.state.deck.card(slot);
+            let face_down = if boss_disabled {
+                false
+            } else {
+                match kind {
+                    BlindKind::Boss(BossBlinds::House) => !self.state.first_action_taken,
+                    BlindKind::Boss(BossBlinds::Wheel) => {
+                        (self.state.rng.random_range(0..7u8) as f32)
+                            < modifiers.probability_multiplier
+                    }
+                    BlindKind::Boss(BossBlinds::Fish) => last_action_was_hand,
+                    BlindKind::Boss(BossBlinds::Mark) => modifiers.is_face(card),
+                    _ => false,
+                }
+            };
+            let debuffed = self.blind.card_is_debuffed(
+                card,
+                kind,
+                ante,
+                modifiers,
+                boss_disabled,
+                verdant_leaf_active,
+            );
+            self.state.deck.edit_card(slot, |card| {
+                card.set_debuffed(debuffed);
+                card.set_face_down(face_down);
+            });
+            self.state.hand[index] = self.state.deck.card(slot).id();
+        }
+        if self.state.boss_activated(BossBlinds::CeruleanBell) {
+            self.state.choose_forced_card();
+        }
     }
 
     pub(crate) fn select_blind(&mut self, kind: BlindKind) -> Result<(), DecisionError> {
@@ -1937,11 +694,13 @@ impl Game {
             return Err(DecisionError::InvalidBlindChoice);
         }
 
-        self.state.deck.shuffle(&mut self.state.rng);
-        self.play_blind(kind);
-        self.state.resolve_blind_end(&mut self.hand);
-        self.decision_point = if (self.hand.is_empty() || self.state.blind.hands_remaining == 0)
-            && !self.state.blind.finished
+        self.enter_blind(kind);
+        let mut hand = self.state.hand;
+        self.state.resolve_blind_end(&mut self.blind, &mut hand);
+        self.state.hand = hand;
+        self.decision_point = if (crate::core::deck::Deck::hand_count(&self.state.hand) == 0
+            || self.hands_remaining() == 0)
+            && !self.blind.has_beaten_target()
         {
             self.state.counters.life = 0;
             DecisionPoint::RunComplete
@@ -1957,6 +716,8 @@ impl Game {
         }
         let mut shop = std::mem::replace(&mut self.state.shop, ShopState::new());
         shop.begin_shop();
+        self.state
+            .emit_joker_event(&mut self.blind, JokerEvent::ShopOpened);
         shop.apply_deck_rules(self.state.deck.deck_type());
         shop.refresh_base_items(&mut self.state);
         shop.refresh_packs(&mut self.state);
@@ -1983,11 +744,12 @@ impl Game {
         if !self.shop_active {
             return None;
         }
-        self.state.update_jokers(UpdateEvent::ShopClosed);
+        self.state
+            .emit_joker_event(&mut self.blind, JokerEvent::ShopClosed);
         self.shop_active = false;
-        if self.state.blind.finished
+        if self.blind.has_beaten_target()
             && matches!(
-                (self.blind_stage, self.state.blind.kind),
+                (self.blind_stage, self.state.active_blind),
                 (BlindStage::Small, BlindKind::Small)
                     | (BlindStage::Big, BlindKind::Big)
                     | (BlindStage::Boss, BlindKind::Boss(_))
@@ -1999,75 +761,3 @@ impl Game {
         Some(())
     }
 }
-
-#[cfg(test)]
-#[path = "tests/game_state.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "tests/card_deck.rs"]
-mod card_deck_tests;
-
-#[cfg(test)]
-#[path = "tests/consumable.rs"]
-mod consumable_tests;
-
-#[cfg(test)]
-#[path = "tests/shop.rs"]
-mod shop_tests;
-
-#[cfg(test)]
-#[path = "tests/pack.rs"]
-mod pack_tests;
-
-#[cfg(test)]
-#[path = "tests/voucher.rs"]
-mod voucher_tests;
-
-#[cfg(test)]
-#[path = "tests/tag.rs"]
-mod tag_tests;
-
-#[cfg(test)]
-#[path = "tests/game_flow.rs"]
-mod game_flow_tests;
-
-#[cfg(test)]
-#[path = "tests/action_interface.rs"]
-mod action_interface_tests;
-
-#[cfg(test)]
-#[path = "tests/observation.rs"]
-mod observation_tests;
-
-#[cfg(test)]
-#[path = "tests/joker_modifiers.rs"]
-mod joker_modifier_tests;
-
-#[cfg(test)]
-#[path = "tests/boss_blind.rs"]
-mod boss_blind_tests;
-
-#[cfg(test)]
-#[path = "tests/card_scoring.rs"]
-mod card_scoring_tests;
-
-#[cfg(test)]
-#[path = "tests/joker_economy_flow.rs"]
-mod joker_economy_flow_tests;
-
-#[cfg(test)]
-#[path = "tests/run_rules.rs"]
-mod run_rules_tests;
-
-#[cfg(test)]
-#[path = "tests/catalogue_scoring.rs"]
-mod catalogue_scoring_tests;
-
-#[cfg(test)]
-#[path = "tests/catalogue_ownership.rs"]
-mod catalogue_ownership_tests;
-
-#[cfg(test)]
-#[path = "tests/catalogue_packs.rs"]
-mod catalogue_packs_tests;

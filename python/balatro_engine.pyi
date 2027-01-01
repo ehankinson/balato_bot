@@ -199,20 +199,6 @@ class Game:
 
 def new(seed: int, deck: Deck = Deck.Red, stake: Stake = Stake.White) -> Game: ...
 
-type CardData = tuple[int, int, int]
-type DiscardResult = tuple[int, float, list[CardData]]
-
-def generate_discard_table(
-    total_cards: int,
-    suit_counts: list[int],
-    suit_scores: list[int],
-    rank_counts: list[int],
-    rank_scores: list[int],
-    suit_rank_counts: list[int],
-    suit_rank_scores: list[int],
-    hand: list[CardData],
-) -> list[DiscardResult]: ...
-
 type BatchArrays = dict[
     str, NDArray[np.int32] | NDArray[np.int64] | NDArray[np.float32] | NDArray[np.bool_]
 ]

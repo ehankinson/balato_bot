@@ -1,5 +1,5 @@
 use crate::core::enums::{Edition, Vouchers};
-use crate::core::game::GameState;
+use crate::core::game_state::GameState;
 use crate::core::joker_types::JokerEdition;
 use rand::prelude::RngExt;
 
@@ -121,18 +121,18 @@ fn apply_effect(state: &mut GameState, voucher: Vouchers) {
         Vouchers::CrystalBall | Vouchers::OmenGlobe => {
             state.consumable_capacity = state.consumable_capacity.saturating_add(1);
         }
-        Vouchers::Grabber | Vouchers::NachoTong => state.blind.adjust_hands_per_blind(1),
-        Vouchers::Wasteful | Vouchers::Recyclomancy => state.blind.adjust_discards_per_blind(1),
+        Vouchers::Grabber | Vouchers::NachoTong => state.adjust_hands_per_blind(1),
+        Vouchers::Wasteful | Vouchers::Recyclomancy => state.adjust_discards_per_blind(1),
         Vouchers::SeedMoney => state.interest_cap = state.interest_cap.max(10),
         Vouchers::MoneyTree => state.interest_cap = state.interest_cap.max(20),
-        Vouchers::Antimatter => state.jokers.increase_capacity(1),
+        Vouchers::Antimatter => state.jokers.add_slot(),
         Vouchers::Hieroglyph => {
             state.counters.ante = state.counters.ante.saturating_sub(1);
-            state.blind.adjust_hands_per_blind(-1);
+            state.adjust_hands_per_blind(-1);
         }
         Vouchers::Petroglpyh => {
             state.counters.ante = state.counters.ante.saturating_sub(1);
-            state.blind.adjust_discards_per_blind(-1);
+            state.adjust_discards_per_blind(-1);
         }
         Vouchers::DirectorsCut => state.boss_rerolls_per_ante = 1,
         Vouchers::Retcon => state.boss_reroll_unlimited = true,

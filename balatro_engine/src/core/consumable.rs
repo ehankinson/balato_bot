@@ -1,12 +1,13 @@
+use crate::core::blind::Blind;
 use crate::core::card::Card;
 use crate::core::enums::{
     ALL_RANKS, ALL_SUITS, Consumable, Edition, Enhancement, Planet, PokerHand, Rank, Seal,
     Spectral, Suit, Tarot,
 };
 use crate::core::enums::{Spectral::*, Tarot::*};
-use crate::core::game::GameState;
-use crate::core::hand::{self, HandCard};
-use crate::core::joker::{Joker, UpdateEvent};
+use crate::core::game_state::GameState;
+use crate::core::joker::Joker;
+use crate::core::joker_types::JokerEvent;
 use crate::core::joker_types::{JokerEdition, JokerRarity};
 use chacha20::ChaCha12Rng;
 use rand::prelude::{IndexedRandom, IteratorRandom, RngExt};
@@ -20,6 +21,7 @@ pub(crate) struct OwnedConsumable {
     pub(crate) original_price: u16,
     pub(crate) current_price: u16,
     pub(crate) negative: bool,
+    pub(crate) sell_value_bonus: u16,
 }
 
 impl OwnedConsumable {
@@ -32,6 +34,7 @@ impl OwnedConsumable {
             original_price,
             current_price: original_price,
             negative: false,
+            sell_value_bonus: 0,
         }
     }
 
@@ -52,7 +55,7 @@ impl OwnedConsumable {
     }
 
     pub(crate) fn sell_value(&self) -> u16 {
-        self.current_price / 2
+        (self.current_price / 2).saturating_add(self.sell_value_bonus)
     }
 }
 
@@ -107,23 +110,6 @@ pub(crate) struct ConsumableTargets {
     pub(crate) ordered: bool,
 }
 
-pub(crate) fn planet_upgrade_values(hand: PokerHand) -> (u16, u16) {
-    match hand {
-        PokerHand::HighCard => (10, 1),
-        PokerHand::Pair => (15, 1),
-        PokerHand::TwoPair => (20, 1),
-        PokerHand::ThreeOfAKind => (20, 2),
-        PokerHand::Straight => (30, 3),
-        PokerHand::Flush => (15, 2),
-        PokerHand::FullHouse => (25, 2),
-        PokerHand::FourOfAKind => (30, 3),
-        PokerHand::StraightFlush => (40, 4),
-        PokerHand::FiveOfAKind => (35, 3),
-        PokerHand::FlushHouse => (40, 4),
-        PokerHand::FlushFive => (50, 3),
-    }
-}
-
 pub(crate) fn judgement_rarity(roll: u16) -> JokerRarity {
     match roll {
         0..7000 => JokerRarity::Common,
@@ -166,7 +152,7 @@ impl Consumable {
     pub(crate) fn validate_use(
         self,
         state: &GameState,
-        hand: &[HandCard],
+        hand: &[u16; 32],
         target: &ConsumableTarget,
         source: ConsumableUseSource,
     ) -> Result<(), ConsumableUseError> {
@@ -179,10 +165,10 @@ impl Consumable {
     pub(crate) fn validate_availability(
         self,
         state: &GameState,
-        hand: &[HandCard],
+        hand: &[u16; 32],
         source: ConsumableUseSource,
     ) -> Result<(), ConsumableUseError> {
-        if hand.len() < self.targets().minimum {
+        if crate::core::deck::Deck::hand_count(hand) < self.targets().minimum {
             return Err(ConsumableUseError::NoAvailableTarget);
         }
         match self {
@@ -216,11 +202,11 @@ impl Consumable {
                 }
             }
             Consumable::Spectral(Familiar | Grim | Incantation | Sigil | Ouija)
-                if hand.is_empty() =>
+                if crate::core::deck::Deck::hand_count(hand) == 0 =>
             {
                 return Err(ConsumableUseError::NoAvailableTarget);
             }
-            Consumable::Spectral(Immolate) if hand.len() < 5 => {
+            Consumable::Spectral(Immolate) if crate::core::deck::Deck::hand_count(hand) < 5 => {
                 return Err(ConsumableUseError::NoAvailableTarget);
             }
             _ => {}
@@ -231,15 +217,16 @@ impl Consumable {
     pub(crate) fn apply(
         self,
         state: &mut GameState,
-        hand: &mut Vec<HandCard>,
+        blind: &mut Blind,
+        hand: &mut [u16; 32],
         target: &ConsumableTarget,
         source: ConsumableUseSource,
     ) -> Result<(), ConsumableUseError> {
         self.validate_use(state, hand, target, source)?;
         match self {
-            Consumable::Tarot(card) => apply_tarot(card, state, hand, target, source),
+            Consumable::Tarot(card) => apply_tarot(card, state, blind, hand, target, source),
             Consumable::Planet(card) => apply_planet(card, state),
-            Consumable::Spectral(card) => apply_spectral(card, state, hand, target),
+            Consumable::Spectral(card) => apply_spectral(card, state, blind, hand, target),
         }
     }
 }
@@ -247,7 +234,8 @@ impl Consumable {
 fn apply_tarot(
     card: Tarot,
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    blind: &mut Blind,
+    hand: &mut [u16; 32],
     target: &ConsumableTarget,
     source: ConsumableUseSource,
 ) -> Result<(), ConsumableUseError> {
@@ -273,33 +261,30 @@ fn apply_tarot(
         Strength => {
             let indices = validate_hand_target(hand, target, 2, 1)?;
             for index in indices {
-                state
-                    .deck
-                    .update_card(&mut hand[index], |card| {
-                        card.set_rank(next_rank(card.rank()));
-                    })
-                    .expect("validated hand target");
+                state.deck.update_hand_card(hand, index, |card| {
+                    card.set_rank(next_rank(card.rank()));
+                });
             }
         }
         HangedMan => {
             let indices = validate_hand_target(hand, target, 2, 1)?;
-            destroy_hand_cards(state, hand, indices);
+            destroy_hand_cards(state, blind, hand, indices);
         }
         Death => {
             let indices = validate_hand_target(hand, target, 2, 2)?;
             if indices[0] == indices[1] {
                 return Err(ConsumableUseError::InvalidTarget);
             }
-            let right = state.deck.card(hand[indices[1]].slot).unwrap().clone();
-            state
-                .deck
-                .update_card(&mut hand[indices[0]], |card| {
-                    card.copy_properties_from(&right);
-                })
-                .expect("validated hand target");
+            let right = state.deck.hand_card(hand, indices[1]).clone();
+            state.deck.update_hand_card(hand, indices[0], |card| {
+                card.copy_properties_from(&right);
+            });
         }
         Temperance => {
-            let money = state.jokers.total_sell_value().min(50) as i16;
+            let money = state
+                .jokers
+                .total_sell_value(state.shop_discount_percent)
+                .min(50) as i16;
             state.money = state.money.saturating_add(money);
         }
         Devil => apply_hand_enhancement(state, hand, target, 1, Enhancement::Gold)?,
@@ -314,7 +299,7 @@ fn apply_tarot(
                 .expect("the Joker factory has every Judgement rarity");
             let edition = judgement_edition(state.rng.random_range(0..10_000));
             joker.set_edition(edition);
-            state.jokers.add(joker);
+            state.acquire_joker(blind, joker);
         }
         World => apply_hand_suit(state, hand, target, 3, Suit::Spades)?,
     }
@@ -323,9 +308,7 @@ fn apply_tarot(
 }
 
 fn apply_planet(card: Planet, state: &mut GameState) -> Result<(), ConsumableUseError> {
-    let hand = planet_hand(card);
-    let (chips, mult) = planet_upgrade_values(hand);
-    state.upgrade_hand_score(hand, chips, mult);
+    state.update_hand_level(planet_hand(card), 1);
     Ok(())
 }
 
@@ -349,105 +332,103 @@ pub(crate) fn planet_hand(card: Planet) -> PokerHand {
 fn apply_spectral(
     card: Spectral,
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    blind: &mut Blind,
+    hand: &mut [u16; 32],
     target: &ConsumableTarget,
 ) -> Result<(), ConsumableUseError> {
     match card {
         Familiar => {
-            destroy_random_hand_card(state, hand)?;
+            destroy_random_hand_card(state, blind, hand)?;
             for _ in 0..3 {
-                hand.push(state.deck.add_card(random_card(
-                    &[Rank::Jack, Rank::Queen, Rank::King],
-                    &mut state.rng,
-                )));
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state.deck.add_to_hand(
+                    hand,
+                    random_card(&[Rank::Jack, Rank::Queen, Rank::King], &mut state.rng),
+                );
+                state.deck_changed(blind, 1, 0);
             }
         }
         Grim => {
-            destroy_random_hand_card(state, hand)?;
+            destroy_random_hand_card(state, blind, hand)?;
             for _ in 0..2 {
-                hand.push(
-                    state
-                        .deck
-                        .add_card(random_card(&[Rank::Ace], &mut state.rng)),
-                );
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state
+                    .deck
+                    .add_to_hand(hand, random_card(&[Rank::Ace], &mut state.rng));
+                state.deck_changed(blind, 1, 0);
             }
         }
         Incantation => {
-            destroy_random_hand_card(state, hand)?;
+            destroy_random_hand_card(state, blind, hand)?;
             for _ in 0..4 {
-                hand.push(state.deck.add_card(random_card(
-                    &[
-                        Rank::Two,
-                        Rank::Three,
-                        Rank::Four,
-                        Rank::Five,
-                        Rank::Six,
-                        Rank::Seven,
-                        Rank::Eight,
-                        Rank::Nine,
-                        Rank::Ten,
-                    ],
-                    &mut state.rng,
-                )));
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state.deck.add_to_hand(
+                    hand,
+                    random_card(
+                        &[
+                            Rank::Two,
+                            Rank::Three,
+                            Rank::Four,
+                            Rank::Five,
+                            Rank::Six,
+                            Rank::Seven,
+                            Rank::Eight,
+                            Rank::Nine,
+                            Rank::Ten,
+                        ],
+                        &mut state.rng,
+                    ),
+                );
+                state.deck_changed(blind, 1, 0);
             }
         }
         Talisman => apply_hand_seal(state, hand, target, Seal::Gold)?,
         Aura => {
             let indices = validate_hand_target(hand, target, 1, 1)?;
             let edition = edition_for_roll(state.rng.random_range(0..100));
-            state
-                .deck
-                .update_card(&mut hand[indices[0]], |card| {
-                    card.set_edition(edition);
-                })
-                .expect("validated hand target");
+            state.deck.update_hand_card(hand, indices[0], |card| {
+                card.set_edition(edition);
+            });
         }
         Wraith => {
             require_joker_room(state)?;
             let joker = Joker::random_with_rarity(JokerRarity::Rare, &mut state.rng)
                 .expect("the Joker factory has rare Jokers");
-            state.jokers.add(joker);
+            state.acquire_joker(blind, joker);
             state.money = 0;
         }
         Sigil => {
-            if hand.len() == 0 {
+            if crate::core::deck::Deck::hand_count(hand) == 0 {
                 return Err(ConsumableUseError::NoAvailableTarget);
             }
             let suit = ALL_SUITS
                 .choose(&mut state.rng)
                 .copied()
                 .expect("suit choices are non-empty");
-            hand::update_all(hand, &mut state.deck, |card| card.set_suit(suit));
+            state.deck.update_hand(hand, |card| card.set_suit(suit));
         }
         Ouija => {
-            if hand.len() == 0 {
+            if crate::core::deck::Deck::hand_count(hand) == 0 {
                 return Err(ConsumableUseError::NoAvailableTarget);
             }
             let rank = ALL_RANKS
                 .choose(&mut state.rng)
                 .copied()
                 .expect("rank choices are non-empty");
-            hand::update_all(hand, &mut state.deck, |card| card.set_rank(rank));
+            state.deck.update_hand(hand, |card| card.set_rank(rank));
             state.adjust_hand_size(-1);
         }
         Ectoplasm => {
             let index = random_joker_index(state)?;
-            state
-                .jokers
-                .get_mut(index)
-                .expect("validated Joker target")
-                .set_edition(JokerEdition::Negative);
+            assert!(
+                state.jokers.set_edition_at(index, JokerEdition::Negative),
+                "validated Joker target"
+            );
             state.adjust_hand_size(-1);
         }
         Immolate => {
-            if hand.len() < 5 {
+            if crate::core::deck::Deck::hand_count(hand) < 5 {
                 return Err(ConsumableUseError::NoAvailableTarget);
             }
             for _ in 0..5 {
-                destroy_random_hand_card(state, hand)?;
+                destroy_random_hand_card(state, blind, hand)?;
             }
             state.money = state.money.saturating_add(20);
         }
@@ -464,39 +445,43 @@ fn apply_spectral(
             }
             let mut joker = state
                 .jokers
-                .clone_at(index)
+                .get(index)
+                .cloned()
                 .expect("validated Joker target");
             joker.clear_negative_edition();
-            state.jokers.destroy_other_jokers(index);
-            state.jokers.add(joker);
+            state.destroy_other_jokers(index);
+            state.acquire_joker(blind, joker);
         }
         DejaVu => apply_hand_seal(state, hand, target, Seal::Red)?,
         Hex => {
             let index = random_joker_index(state)?;
-            state
-                .jokers
-                .get_mut(index)
-                .expect("validated Joker target")
-                .set_edition(JokerEdition::Polychrome);
-            state.jokers.destroy_other_jokers(index);
+            assert!(
+                state.jokers.set_edition_at(index, JokerEdition::Polychrome),
+                "validated Joker target"
+            );
+            state.destroy_other_jokers(index);
         }
         Trance => apply_hand_seal(state, hand, target, Seal::Blue)?,
         Medium => apply_hand_seal(state, hand, target, Seal::Purple)?,
         Cryptid => {
             let indices = validate_hand_target(hand, target, 1, 1)?;
-            let card = state.deck.card(hand[indices[0]].slot).unwrap().clone();
+            let card = state.deck.hand_card(hand, indices[0]).clone();
             for card in [card.clone(), card] {
-                hand.push(state.deck.add_card(card));
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state.deck.add_to_hand(hand, card);
+                state.deck_changed(blind, 1, 0);
             }
         }
         Soul => {
             require_joker_room(state)?;
             let joker = Joker::random_with_rarity(JokerRarity::Legendary, &mut state.rng)
                 .expect("the Joker factory has Legendary Jokers");
-            state.jokers.add(joker);
+            state.acquire_joker(blind, joker);
         }
-        BlackHole => state.upgrade_all_hand_scores(),
+        BlackHole => {
+            for hand in state.poker_table.map(|data| data.hand_type) {
+                state.update_hand_level(hand, 1);
+            }
+        }
     }
 
     Ok(())
@@ -592,7 +577,7 @@ fn random_joker_index(state: &mut GameState) -> Result<usize, ConsumableUseError
 }
 
 fn validate_hand_target(
-    hand: &[HandCard],
+    hand: &[u16; 32],
     target: &ConsumableTarget,
     maximum: usize,
     minimum: usize,
@@ -601,11 +586,9 @@ fn validate_hand_target(
     if indices.len() < minimum || indices.len() > maximum {
         return Err(ConsumableUseError::InvalidTarget);
     }
-    if indices
-        .iter()
-        .enumerate()
-        .any(|(position, index)| *index >= hand.len() || indices[..position].contains(index))
-    {
+    if indices.iter().enumerate().any(|(position, index)| {
+        *index >= hand.len() || hand[*index] == 0 || indices[..position].contains(index)
+    }) {
         return Err(ConsumableUseError::InvalidTarget);
     }
     Ok(indices.clone())
@@ -613,71 +596,59 @@ fn validate_hand_target(
 
 fn apply_hand_enhancement(
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    hand: &mut [u16; 32],
     target: &ConsumableTarget,
     maximum: usize,
     enhancement: Enhancement,
 ) -> Result<(), ConsumableUseError> {
     let indices = validate_hand_target(hand, target, maximum, 1)?;
     for index in indices {
-        let snapshot = state
-            .deck
-            .update_card(&mut hand[index], |card| {
-                card.set_enhancement(enhancement);
-                card.clone()
-            })
-            .expect("validated hand target");
-        state.update_jokers(UpdateEvent::CardEnhancementAdded { card: &snapshot });
+        state.deck.update_hand_card(hand, index, |card| {
+            card.set_enhancement(enhancement);
+        });
     }
     Ok(())
 }
 
 fn apply_hand_suit(
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    hand: &mut [u16; 32],
     target: &ConsumableTarget,
     maximum: usize,
     suit: Suit,
 ) -> Result<(), ConsumableUseError> {
     let indices = validate_hand_target(hand, target, maximum, 1)?;
     for index in indices {
-        state
-            .deck
-            .update_card(&mut hand[index], |card| {
-                card.set_suit(suit);
-            })
-            .expect("validated hand target");
+        state.deck.update_hand_card(hand, index, |card| {
+            card.set_suit(suit);
+        });
     }
     Ok(())
 }
 
 fn apply_hand_seal(
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    hand: &mut [u16; 32],
     target: &ConsumableTarget,
     seal: Seal,
 ) -> Result<(), ConsumableUseError> {
     let indices = validate_hand_target(hand, target, 1, 1)?;
-    state
-        .deck
-        .update_card(&mut hand[indices[0]], |card| {
-            card.set_seal(seal);
-        })
-        .expect("validated hand target");
+    state.deck.update_hand_card(hand, indices[0], |card| {
+        card.set_seal(seal);
+    });
     Ok(())
 }
 
 fn apply_wheel_of_fortune(state: &mut GameState) -> Result<(), ConsumableUseError> {
     let index = random_joker_index(state)?;
-    if state.rng.random_range(0..4) as f32 >= state.jokers.modifiers().probability_multiplier {
+    if state.rng.random_range(0..4) as f32 >= state.joker_modifiers.probability_multiplier {
         return Ok(());
     }
     let edition = joker_edition_for_roll(state.rng.random_range(0..100));
-    state
-        .jokers
-        .get_mut(index)
-        .expect("validated Joker target")
-        .set_edition(edition);
+    assert!(
+        state.jokers.set_edition_at(index, edition),
+        "validated Joker target"
+    );
     Ok(())
 }
 
@@ -744,36 +715,45 @@ fn random_card(ranks: &[Rank], rng: &mut ChaCha12Rng) -> Card {
 
 fn destroy_random_hand_card(
     state: &mut GameState,
-    hand: &mut Vec<HandCard>,
+    blind: &mut Blind,
+    hand: &mut [u16; 32],
 ) -> Result<(), ConsumableUseError> {
-    let index = (0..hand.len())
+    let index = crate::core::selection::indices(crate::core::deck::Deck::occupied_mask(hand))
         .choose(&mut state.rng)
         .ok_or(ConsumableUseError::NoAvailableTarget)?;
+    let slot = state.deck.hand_slots(hand)[index].expect("live hand card");
+    let card = state.deck.card(slot).clone();
+    hand[index] = 0;
+    state.destroy_card(blind, slot);
     remap_destroyed_target(state, &[index]);
-    let entry = hand.remove(index);
-    let card = state.deck.card(entry.slot).unwrap().clone();
-    state.destroy_card(entry);
-    state.update_jokers(UpdateEvent::CardDestroyed { card: &card });
+    state.emit_joker_event(blind, JokerEvent::CardDestroyed { card: &card });
     Ok(())
 }
 
-fn destroy_hand_cards(state: &mut GameState, hand: &mut Vec<HandCard>, mut indices: Vec<usize>) {
-    remap_destroyed_target(state, &indices);
-    indices.sort_unstable_by(|left, right| right.cmp(left));
+fn destroy_hand_cards(
+    state: &mut GameState,
+    blind: &mut Blind,
+    hand: &mut [u16; 32],
+    mut indices: Vec<usize>,
+) {
+    indices.sort_unstable();
     for index in indices {
         if index < hand.len() {
-            let entry = hand.remove(index);
-            let card = state.deck.card(entry.slot).unwrap().clone();
-            state.destroy_card(entry);
-            state.update_jokers(UpdateEvent::CardDestroyed { card: &card });
+            if hand[index] == 0 {
+                continue;
+            }
+            let slot = state.deck.hand_slots(hand)[index].expect("live hand card");
+            let card = state.deck.card(slot).clone();
+            hand[index] = 0;
+            state.destroy_card(blind, slot);
+            remap_destroyed_target(state, &[index]);
+            state.emit_joker_event(blind, JokerEvent::CardDestroyed { card: &card });
         }
     }
 }
 
 fn remap_destroyed_target(state: &mut GameState, removed: &[usize]) {
-    state.blind.forced_card_index = state
-        .blind
+    state.forced_card_index = state
         .forced_card_index
-        .filter(|index| !removed.contains(index))
-        .map(|index| index - removed.iter().filter(|&&removed| removed < index).count());
+        .filter(|index| !removed.contains(index));
 }

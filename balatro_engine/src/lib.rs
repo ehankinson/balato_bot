@@ -5,8 +5,7 @@ mod core;
 pub use crate::core::card::Card;
 pub use crate::core::deck::Deck;
 pub use crate::core::enums::{Decks, Edition, Enhancement, PokerHand, Rank, Seal, Suit};
-pub use crate::core::game::BASE_HAND_SCORES;
-pub use crate::core::hand::HandCard;
+pub use crate::core::game_state::{HAND_UPGRADES, PokerHandData, new_poker_table};
 
 #[cfg(feature = "python")]
 mod python_actions;
@@ -85,14 +84,14 @@ impl PyGame {
 
     /// Exact chips scored in the current or most recently played blind.
     #[getter]
-    fn blind_score(&self) -> u64 {
-        self.game.state().blind.chips_scored
+    fn blind_score(&self) -> f64 {
+        self.game.blind.current_score
     }
 
     /// Exact chips required to beat the current or most recently played blind.
     #[getter]
-    fn blind_target(&self) -> u64 {
-        self.game.state().blind.score_requirement
+    fn blind_target(&self) -> f64 {
+        self.game.blind.scoring_requirment
     }
 
     #[getter]
@@ -137,19 +136,19 @@ mod tests {
     #[test]
     fn blind_score_preserves_the_full_u64_range() {
         let mut game = new(0, core::enums::Decks::Red, core::enums::Stakes::White);
-        for score in [0, 1, (1 << 24) + 1, (1 << 53) + 1, (1 << 63) + 1, u64::MAX] {
-            game.game.state.blind.chips_scored = score;
+        for score in [0.0, 1.0, (1 << 24) as f64 + 1.0, (1 << 53) as f64, 1.0e100] {
+            game.game.blind.current_score = score;
             assert_eq!(game.blind_score(), score);
             assert_eq!(game.blind_score(), score);
-            assert_eq!(game.game.state.blind.chips_scored, score);
+            assert_eq!(game.game.blind.current_score, score);
         }
     }
 
     #[test]
     fn blind_target_preserves_the_exact_requirement() {
         let mut game = new(0, core::enums::Decks::Red, core::enums::Stakes::White);
-        for target in [0, 1, (1 << 53) + 1, u64::MAX] {
-            game.game.state.blind.score_requirement = target;
+        for target in [0.0, 1.0, (1 << 53) as f64, 1.0e100] {
+            game.game.blind.scoring_requirment = target;
             assert_eq!(game.blind_target(), target);
         }
     }
@@ -207,30 +206,5 @@ mod balatro_engine {
         } else {
             "release"
         }
-    }
-
-    #[pyfunction]
-    fn generate_discard_table(
-        total_cards: usize,
-        suit_counts: Vec<usize>,
-        suit_scores: Vec<i64>,
-        rank_counts: Vec<usize>,
-        rank_scores: Vec<i64>,
-        suit_rank_counts: Vec<usize>,
-        suit_rank_scores: Vec<i64>,
-        hand: Vec<(u8, u8, i64)>,
-    ) -> PyResult<Vec<(i128, f64, Vec<(u8, u8, i64)>)>> {
-        let table = crate::calculation::poker_discards::generate_discard_table(
-            total_cards,
-            suit_counts,
-            suit_scores,
-            rank_counts,
-            rank_scores,
-            suit_rank_counts,
-            suit_rank_scores,
-            hand,
-        );
-
-        Ok(table)
     }
 }

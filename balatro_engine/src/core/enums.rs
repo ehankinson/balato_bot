@@ -1,20 +1,22 @@
+use crate::core::selection::indices;
 use chacha20::ChaCha12Rng;
-use rand::seq::index::sample;
+use rand::RngExt;
 use strum_macros::EnumIter;
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, EnumIter)]
+#[derive(Debug, Default, PartialEq, Eq, Hash, Clone, Copy, EnumIter)]
 #[repr(u8)]
 pub enum PokerHand {
+    #[default]
     HighCard = 1,
     Pair = 2,
-    ThreeOfAKind = 3,
-    FourOfAKind = 4,
-    FiveOfAKind = 5,
-    TwoPair = 6,
-    Straight = 7,
-    Flush = 8,
-    FullHouse = 9,
-    StraightFlush = 10,
+    TwoPair = 3,
+    ThreeOfAKind = 4,
+    Straight = 5,
+    Flush = 6,
+    FullHouse = 7,
+    FourOfAKind = 8,
+    StraightFlush = 9,
+    FiveOfAKind = 10,
     FlushHouse = 11,
     FlushFive = 12,
 }
@@ -242,7 +244,7 @@ pub(crate) enum BossBlinds {
     Arm = 6,
     Club = 7,
     Fish = 8,
-    Psychich = 9,
+    Psychic = 9,
     Goad = 10,
     Water = 11,
     Window = 12,
@@ -265,15 +267,31 @@ pub(crate) enum BossBlinds {
 }
 
 impl BossBlinds {
-    pub fn apply_hook_discard(held_cards: &mut Vec<u16>, rng: &mut ChaCha12Rng) -> Vec<u16> {
-        let count = held_cards.len().min(2);
-        let mut indices = sample(rng, held_cards.len(), count).into_vec();
-        indices.sort_unstable_by(|a, b| b.cmp(a));
-
-        indices
-            .into_iter()
-            .map(|index| held_cards.remove(index))
-            .collect()
+    pub fn hook_discard_mask(
+        hand: &[u16; 32],
+        selected_indices: u32,
+        rng: &mut ChaCha12Rng,
+    ) -> u32 {
+        let mut held = hand.iter().enumerate().fold(0u32, |mask, (index, &id)| {
+            if id != 0 && (selected_indices >> index) & 1 == 0 {
+                mask | (1u32 << index)
+            } else {
+                mask
+            }
+        });
+        let mut discards = 0u32;
+        for _ in 0..2 {
+            let count = held.count_ones();
+            if count == 0 {
+                break;
+            }
+            let picked = indices(held)
+                .nth(rng.random_range(0..count) as usize)
+                .expect("held position in range");
+            discards |= 1 << picked;
+            held &= !(1u32 << picked);
+        }
+        discards
     }
 }
 
@@ -551,22 +569,6 @@ pub(crate) enum Consumable {
     Tarot(Tarot),
     Planet(Planet),
     Spectral(Spectral),
-}
-
-impl PokerHand {
-    pub(crate) const DISCARD_HANDS: [PokerHand; 11] = [
-        PokerHand::Pair,
-        PokerHand::ThreeOfAKind,
-        PokerHand::FourOfAKind,
-        PokerHand::FiveOfAKind,
-        PokerHand::TwoPair,
-        PokerHand::Straight,
-        PokerHand::Flush,
-        PokerHand::FullHouse,
-        PokerHand::StraightFlush,
-        PokerHand::FlushHouse,
-        PokerHand::FlushFive,
-    ];
 }
 
 pub const ALL_RANKS: [Rank; 13] = [

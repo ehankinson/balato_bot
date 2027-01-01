@@ -308,7 +308,7 @@ impl PyGameBatch {
                 self.batch
                     .games
                     .iter()
-                    .map(|game| game.state().blind.chips_scored)
+                    .map(|game| game.blind.current_score)
                     .collect(),
             ),
         )?;
@@ -319,7 +319,7 @@ impl PyGameBatch {
                 self.batch
                     .games
                     .iter()
-                    .map(|game| game.state().blind.score_requirement)
+                    .map(|game| game.blind.scoring_requirment)
                     .collect(),
             ),
         )?;

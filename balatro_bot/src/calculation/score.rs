@@ -1,18 +1,19 @@
 use std::collections::HashMap;
 
-use balatro_engine::{BASE_HAND_SCORES, Deck};
+use balatro_engine::{Deck, PokerHandData};
 
 use crate::calculation::poker::determine_poker_hand;
 
 pub fn build_card_hand_scoring_map(
     possible_hands: Vec<[u16; 5]>,
     deck: Deck,
+    poker_table: &[PokerHandData; 12],
 ) -> HashMap<u16, Vec<f64>> {
     let mut card_hand_scoring_map = HashMap::new();
 
     for hand in possible_hands {
         let hand_type = determine_poker_hand(&hand);
-        let hand_score = BASE_HAND_SCORES[hand_type as usize - 1];
+        let hand_score = poker_table[hand_type as usize - 1];
 
         let mut chips = hand_score.chips;
         let mult = hand_score.mult;

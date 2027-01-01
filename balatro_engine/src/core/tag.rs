@@ -1,5 +1,6 @@
-use crate::core::enums::{PokerHand, SkipTag, Vouchers};
-use crate::core::game::GameState;
+use crate::core::blind::Blind;
+use crate::core::enums::{SkipTag, Vouchers};
+use crate::core::game_state::GameState;
 use crate::core::joker::Joker;
 use crate::core::joker_types::{JokerEdition, JokerRarity};
 use crate::core::pack::{BoosterPackKind, BoosterPackSize, PackOpening, ShopPack};
@@ -21,7 +22,7 @@ pub(crate) struct TagState {
     voucher_next_shop: u8,
     coupon_next_shop: u8,
     d6_next_shop: u8,
-    juggle_hand_size: i8,
+    juggle_hand_size: u16,
     double_next_tag: u8,
     investment_pending: u8,
 }
@@ -35,7 +36,7 @@ impl TagState {
         &self.pending
     }
 
-    pub(crate) fn gain(&mut self, tag: SkipTag, state: &mut GameState) {
+    pub(crate) fn gain(&mut self, tag: SkipTag, state: &mut GameState, blind: &mut Blind) {
         if tag == SkipTag::Double {
             self.double_next_tag = self.double_next_tag.saturating_add(1);
             self.pending.push(tag);
@@ -46,7 +47,7 @@ impl TagState {
         self.double_next_tag = 0;
         self.pending.retain(|tag| *tag != SkipTag::Double);
         for _ in 0..copies {
-            self.apply_once(tag, state);
+            self.apply_once(tag, state, blind);
             if matches!(
                 tag,
                 SkipTag::Uncommon
@@ -71,7 +72,7 @@ impl TagState {
         }
     }
 
-    fn apply_once(&mut self, tag: SkipTag, state: &mut GameState) {
+    fn apply_once(&mut self, tag: SkipTag, state: &mut GameState, blind: &mut Blind) {
         match tag {
             SkipTag::Uncommon => self.shop_jokers.push(TaggedJoker {
                 rarity: Some(JokerRarity::Uncommon),
@@ -106,13 +107,11 @@ impl TagState {
             SkipTag::Charm => self.add_mega_pack(BoosterPackKind::Arcana),
             SkipTag::Meteor => self.add_mega_pack(BoosterPackKind::Celestial),
             SkipTag::Buffoon => self.add_mega_pack(BoosterPackKind::Buffoon),
-            SkipTag::Handy => {
-                state.money = state.money.saturating_add(state.blind.hands_played as i16)
-            }
+            SkipTag::Handy => state.money = state.money.saturating_add(blind.hands_used.max(0)),
             SkipTag::Garbage => {
                 state.money = state
                     .money
-                    .saturating_add(state.blind.discards_remaining as i16)
+                    .saturating_add(i16::from(state.discards_remaining(blind)))
             }
             SkipTag::Ethereal => {
                 self.add_free_pack(BoosterPackKind::Spectral, BoosterPackSize::Normal)
@@ -128,7 +127,7 @@ impl TagState {
                     if let Some(joker) =
                         Joker::random_with_rarity(JokerRarity::Common, &mut state.rng)
                     {
-                        state.jokers.add(joker);
+                        state.acquire_joker(blind, joker);
                     }
                 }
             }
@@ -138,25 +137,12 @@ impl TagState {
                     .saturating_add((state.counters.blinds_skipped as i16).saturating_mul(5));
             }
             SkipTag::Orbital => {
-                let hands = [
-                    PokerHand::HighCard,
-                    PokerHand::Pair,
-                    PokerHand::ThreeOfAKind,
-                    PokerHand::FourOfAKind,
-                    PokerHand::FiveOfAKind,
-                    PokerHand::TwoPair,
-                    PokerHand::Straight,
-                    PokerHand::Flush,
-                    PokerHand::FullHouse,
-                    PokerHand::StraightFlush,
-                    PokerHand::FlushHouse,
-                    PokerHand::FlushFive,
-                ];
-                if let Some(&hand) = hands.choose(&mut state.rng) {
-                    for _ in 0..3 {
-                        let (chips, mult) = crate::core::consumable::planet_upgrade_values(hand);
-                        state.upgrade_hand_score(hand, chips, mult);
-                    }
+                if let Some(hand) = state
+                    .poker_table
+                    .choose(&mut state.rng)
+                    .map(|data| data.hand_type)
+                {
+                    state.update_hand_level(hand, 3);
                 }
             }
             SkipTag::Economy => {
@@ -247,7 +233,11 @@ impl TagState {
         &self.free_packs
     }
 
-    pub(crate) fn open_free_packs(&mut self, state: &mut GameState) -> Vec<PackOpening> {
+    pub(crate) fn open_free_packs(
+        &mut self,
+        state: &mut GameState,
+        blind: &mut Blind,
+    ) -> Vec<PackOpening> {
         self.pending.retain(|tag| {
             !matches!(
                 tag,
@@ -260,11 +250,11 @@ impl TagState {
         });
         self.free_packs
             .drain(..)
-            .map(|pack| pack.open(state))
+            .map(|pack| pack.open(state, blind))
             .collect()
     }
 
-    pub(crate) fn take_juggle_hand_size(&mut self) -> i8 {
+    pub(crate) fn take_juggle_hand_size(&mut self) -> u16 {
         self.pending.retain(|tag| *tag != SkipTag::Juggle);
         std::mem::take(&mut self.juggle_hand_size)
     }

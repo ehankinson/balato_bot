@@ -5,7 +5,7 @@
 use crate::core::blind::BlindKind;
 use crate::core::card::{Card, CardProperties};
 use crate::core::consumable::OwnedConsumable;
-use crate::core::enums::{BossBlinds, SkipTag};
+use crate::core::enums::{BossBlinds, PokerHand, SkipTag};
 use crate::core::game::{BOSS_REROLL_COST, DecisionPoint, Game};
 use crate::core::joker::{Joker, JokerValueKey};
 use crate::core::joker_types::JokerEdition;
@@ -212,21 +212,22 @@ impl Game {
         }
         if let Some(hand) = self.active_hand() {
             check_length(hand.len())?;
-            for (index, card) in hand.iter().enumerate() {
+            let slots = self.state.deck.hand_slots(hand);
+            for (index, slot) in slots
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, slot)| Some((index, slot?)))
+            {
                 let forced = playing
-                    && !self.state.blind.boss_ability_disabled
+                    && !self.state.boss_ability_disabled
                     && matches!(
-                        self.state.blind.kind,
+                        self.state.active_blind,
                         BlindKind::Boss(BossBlinds::CeruleanBell)
                     )
-                    && self.state.blind.forced_card_index == Some(index);
-                observation.hand.push(hand_row(
-                    self.state
-                        .deck
-                        .card(card.slot)
-                        .ok_or(ObservationError::InvalidState("hand slot"))?,
-                    forced,
-                )?)?;
+                    && self.state.forced_card_index == Some(index);
+                observation
+                    .hand
+                    .push(hand_row(self.state.deck.card(slot), forced)?)?;
             }
         }
         if shop {
@@ -242,8 +243,8 @@ impl Game {
 fn encode_run(game: &Game) -> Result<RunObservation, ObservationError> {
     let state = &game.state;
     let selection = game.decision_point() == DecisionPoint::BlindSelection;
-    let draw = state.deck.cards().len();
-    let held = game.hand().len();
+    let draw = state.deck.size() as usize;
+    let held = crate::core::deck::Deck::hand_count(game.hand());
     let discarded = state.discarded_cards(game.hand()).len();
     for length in [
         draw,
@@ -258,18 +259,27 @@ fn encode_run(game: &Game) -> Result<RunObservation, ObservationError> {
         .checked_add(held)
         .and_then(|count| count.checked_add(discarded))
         .ok_or(ObservationError::IntegerOverflow)?;
-    let hand_size = i64::from(state.hand_size)
-        + state.jokers.hand_size_modifier()
-        + if game.decision_point() == DecisionPoint::PlayingHand {
-            i64::from(state.blind.hand_size_modifier)
-        } else {
-            0
-        };
+    let active_blind_bonus = if game.decision_point() == DecisionPoint::PlayingHand {
+        u32::from(state.hand_size_bonus)
+    } else {
+        0
+    };
+    let active_blind_reduction = if game.decision_point() == DecisionPoint::PlayingHand {
+        u32::from(state.hand_size_reduction)
+    } else {
+        0
+    };
+    let hand_size = (u32::from(state.hand_size)
+        + u32::from(state.joker_modifiers.hand_size_bonus)
+        + active_blind_bonus)
+        .saturating_sub(
+            u32::from(state.joker_modifiers.hand_size_reduction) + active_blind_reduction,
+        ) as i64;
     let mut result = RunObservation {
         cat: [
             i32::from(game.decision_point().code()),
             ids::decks(state.deck.deck_type()),
-            ids::stakes(state.blind.stake),
+            ids::stakes(state.stake),
             if selection {
                 blind_ids(game.available_blind())[0]
             } else {
@@ -341,7 +351,9 @@ fn encode_persistent(game: &Game, observation: &mut Observation) -> Result<(), O
                 ids::joker_edition(joker.edition()),
             ];
             row.cat_visible.fill(true);
-            row.num = [log_number(f64::from(joker.sell_value()))?];
+            row.num = [log_number(f64::from(
+                joker.sell_value(state.shop_discount_percent),
+            ))?];
             row.num_visible.fill(true);
             row.flags = [
                 false,
@@ -353,7 +365,7 @@ fn encode_persistent(game: &Game, observation: &mut Observation) -> Result<(), O
             row.flags_visible.fill(true);
         }
         observation.jokers.push(row)?;
-        encode_joker_values(joker, &state.blind, 0, index, &mut observation.joker_values)?;
+        encode_joker_values(joker, &game.blind, 0, index, &mut observation.joker_values)?;
     }
     check_length(state.consumables.len())?;
     for owned in &state.consumables {
@@ -362,26 +374,22 @@ fn encode_persistent(game: &Game, observation: &mut Observation) -> Result<(), O
     if let Some(owned) = &state.last_consumable {
         observation.last_consumable.push(consumable_row(owned)?)?;
     }
-    if state.hand_scores.len() != 12 {
-        return Err(ObservationError::InvalidState("poker-hand table length"));
-    }
-    for (index, score) in state.hand_scores.iter().enumerate() {
+    // Schema v1 keeps its original IDs and row order, independently of hand priority.
+    let mut poker_table = state.poker_table;
+    poker_table.sort_by_key(|data| ids::poker_hand(data.hand_type));
+    for data in poker_table {
         observation.poker_hands.push(Row {
-            cat: [index as i32 + 1],
-            num: [
-                log_number(f64::from(score.chips))?,
-                log_number(f64::from(score.mult))?,
-            ],
+            cat: [ids::poker_hand(data.hand_type)],
+            num: [log_number(data.chips)?, log_number(data.mult)?],
             cat_visible: [true],
             num_visible: [true; 2],
             present: true,
             ..Row::default()
         })?;
         reserve(&mut observation.poker_hand_counts, 1)?;
-        observation.poker_hand_counts.push([
-            integer(score.level)?,
-            i64::from(state.counters.poker_hands_played[index]),
-        ]);
+        observation
+            .poker_hand_counts
+            .push([integer(data.level)?, i64::from(data.times_played)]);
     }
     check_length(state.vouchers.len())?;
     for voucher in &state.vouchers {
@@ -429,7 +437,7 @@ fn consumable_row(owned: &OwnedConsumable) -> Result<Row<2, 1, 1>, ObservationEr
 
 fn encode_joker_values(
     joker: &Joker,
-    blind: &crate::core::blind::BlindState,
+    blind: &crate::core::blind::Blind,
     parent: i32,
     index: usize,
     values: &mut Table<3, 1, 0>,
@@ -466,7 +474,7 @@ fn encode_joker_values(
 fn card_categories(properties: &CardProperties) -> [i32; 5] {
     let bits = properties.card_information;
     [
-        ids::rank(bits >> 11),
+        ids::rank((bits >> 11) & 0b1111),
         ids::suit((bits >> 9) & 0b11),
         ids::enhancement((bits >> 5) & 0b1111),
         ids::edition(bits & 0b11),
@@ -505,12 +513,24 @@ fn encode_deck(game: &Game, observation: &mut Observation) -> Result<(), Observa
     let mut entries = Vec::new();
     let uncertain = game.state.composition_uncertain;
     let mut unknown = 0i64;
-    let remaning_cards_in_deck = game.state.deck.cards();
-    let drawn = remaning_cards_in_deck.into_iter().map(|card| (!uncertain, card));
-    let held = game.hand().iter().map(|entry| {
-        let card = game.state.deck.card(entry.slot).expect("live hand slot");
-        (!uncertain || !card.is_face_down(), card)
-    });
+    let drawn = game
+        .state
+        .deck
+        .draw_order()
+        .iter()
+        .map(|&slot| game.state.deck.card(slot))
+        .map(|card| (!uncertain, card));
+    let held_cards = game
+        .state
+        .deck
+        .hand_slots(game.hand())
+        .into_iter()
+        .flatten()
+        .map(|slot| game.state.deck.card(slot))
+        .collect::<Vec<_>>();
+    let held = held_cards
+        .into_iter()
+        .map(|card| (!uncertain || !card.is_face_down(), card));
     let discarded = game.state.discarded_cards(game.hand());
     for (inspectable, card) in drawn.chain(held).chain(
         discarded
@@ -605,10 +625,9 @@ fn encode_blind_offers(game: &Game, observation: &mut Observation) -> Result<(),
                 log_number(
                     offer
                         .kind
-                        .score_requirement(state.blind.stake, state.counters.ante, false)
-                        .saturating_mul(state.blind.ante_scaling) as f64,
+                        .score_requirement(state.stake, state.counters.ante, false),
                 )?,
-                log_number(f64::from(offer.kind.reward(state.blind.stake)))?,
+                log_number(f64::from(offer.kind.reward(state.stake)))?,
             ];
             row.num_visible.fill(true);
             row.flags_visible.fill(true);
@@ -624,14 +643,37 @@ fn encode_blind_offers(game: &Game, observation: &mut Observation) -> Result<(),
 }
 
 fn encode_blind(game: &Game) -> Result<BlindObservation, ObservationError> {
-    let blind = &game.state.blind;
-    let [kind, boss] = blind_ids(blind.kind);
-    let ox = matches!(blind.kind, BlindKind::Boss(BossBlinds::Ox));
-    let first = blind.played_hand_types.first().copied();
-    let forced = if !blind.boss_ability_disabled
-        && matches!(blind.kind, BlindKind::Boss(BossBlinds::CeruleanBell))
-    {
-        blind.forced_card_index
+    let blind = &game.blind;
+    let [kind, boss] = blind_ids(game.state.active_blind);
+    let ox = matches!(game.state.active_blind, BlindKind::Boss(BossBlinds::Ox));
+    let poker_hands = [
+        PokerHand::HighCard,
+        PokerHand::Pair,
+        PokerHand::TwoPair,
+        PokerHand::ThreeOfAKind,
+        PokerHand::Straight,
+        PokerHand::Flush,
+        PokerHand::FullHouse,
+        PokerHand::FourOfAKind,
+        PokerHand::StraightFlush,
+        PokerHand::FiveOfAKind,
+        PokerHand::FlushHouse,
+        PokerHand::FlushFive,
+    ];
+    let first = (blind.played_hands.count_ones() <= 1)
+        .then(|| {
+            poker_hands
+                .iter()
+                .copied()
+                .find(|hand| blind.played_hands & (1 << (*hand as u8 - 1)) != 0)
+        })
+        .flatten();
+    let forced = if !game.state.boss_ability_disabled
+        && matches!(
+            game.state.active_blind,
+            BlindKind::Boss(BossBlinds::CeruleanBell)
+        ) {
+        game.state.forced_card_index
     } else {
         None
     };
@@ -650,30 +692,32 @@ fn encode_blind(game: &Game) -> Result<BlindObservation, ObservationError> {
             first.map_or(0, ids::poker_hand),
         ],
         counts: [
-            i64::from(blind.hands_remaining),
-            i64::from(blind.discards_remaining),
-            i64::from(blind.hands_played),
+            i64::from(game.state().hands_remaining(blind)),
+            i64::from(game.state().discards_remaining(blind)),
+            i64::from(blind.hands_used),
             i64::from(blind.discards_used),
             forced.map(integer).transpose()?.unwrap_or(-1),
         ],
         num: [
-            log_number(blind.chips_scored as f64)?,
-            log_number(blind.score_requirement as f64)?,
+            log_number(blind.current_score)?,
+            log_number(blind.scoring_requirment)?,
         ],
         flags: [
-            blind.boss_ability_disabled,
-            blind.first_action_taken,
-            blind.finished,
+            game.state.boss_ability_disabled,
+            game.state.first_action_taken,
+            blind.has_beaten_target(),
         ],
         visible: [true; 14],
         played_types: [false; 12],
     };
-    result.visible[1] = blind.kind.is_boss();
+    result.visible[1] = game.state.active_blind.is_boss();
     result.visible[2] = ox;
     result.visible[3] = first.is_some();
     result.visible[8] = forced.is_some();
-    for hand in &blind.played_hand_types {
-        result.played_types[(ids::poker_hand(*hand) - 1) as usize] = true;
+    for hand in poker_hands {
+        if blind.played_hands & (1 << (hand as u8 - 1)) != 0 {
+            result.played_types[(ids::poker_hand(hand) - 1) as usize] = true;
+        }
     }
     Ok(result)
 }
@@ -698,13 +742,7 @@ fn encode_shop(game: &Game, observation: &mut Observation) -> Result<(), Observa
         let price = Some(item.price(&game.state));
         let row = match item {
             ShopItem::Joker { joker, .. } => {
-                encode_joker_values(
-                    joker,
-                    &game.state.blind,
-                    1,
-                    index,
-                    &mut observation.joker_values,
-                )?;
+                encode_joker_values(joker, &game.blind, 1, index, &mut observation.joker_values)?;
                 joker_offer(joker, price, game.state.shop_discount_percent)?
             }
             ShopItem::Consumable {
@@ -769,13 +807,7 @@ fn encode_pack(game: &Game, observation: &mut Observation) -> Result<(), Observa
     for (index, option) in pack.options().iter().enumerate() {
         let row = match option {
             PackOption::Joker(joker) => {
-                encode_joker_values(
-                    joker,
-                    &game.state.blind,
-                    2,
-                    index,
-                    &mut observation.joker_values,
-                )?;
+                encode_joker_values(joker, &game.blind, 2, index, &mut observation.joker_values)?;
                 joker_offer(joker, None, game.state.shop_discount_percent)?
             }
             PackOption::Consumable(consumable) => consumable_offer(*consumable, None, None)?,
@@ -811,7 +843,7 @@ fn joker_offer(
         row.cat_visible[8] = true;
         row.cat[9] = ids::joker_rarity(joker.rarity());
         row.cat_visible[9] = true;
-        row.num[1] = log_number(f64::from(joker.sell_value_after_discount(discount)))?;
+        row.num[1] = log_number(f64::from(joker.sell_value(discount)))?;
         row.num_visible[1] = true;
         row.flags = [
             joker.is_debuffed(),
@@ -914,6 +946,40 @@ fn log_number(value: f64) -> Result<f32, ObservationError> {
 #[cfg(test)]
 mod numeric_tests {
     use super::*;
+
+    #[test]
+    fn schema_v1_poker_hand_rows_keep_their_scores_and_counts() {
+        let mut game = Game::new(42);
+        for (index, data) in game.state.poker_table.iter_mut().enumerate() {
+            data.times_played = index as u32 + 1;
+        }
+        let observation = game.observe().unwrap();
+
+        assert_eq!(
+            observation.poker_hands.cat,
+            (1..=12).map(|id| [id]).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            observation.poker_hand_counts,
+            [1, 2, 4, 8, 10, 3, 5, 6, 7, 9, 11, 12].map(|count| [1, count]),
+        );
+        let chips = [
+            5.0, 10.0, 30.0, 60.0, 120.0, 20.0, 30.0, 35.0, 40.0, 100.0, 140.0, 160.0,
+        ];
+        let mult = [
+            1.0, 2.0, 3.0, 7.0, 12.0, 2.0, 4.0, 4.0, 4.0, 8.0, 14.0, 16.0,
+        ];
+        for index in 0..12 {
+            assert_eq!(
+                observation.poker_hands.num[index],
+                [
+                    log_number(chips[index]).unwrap(),
+                    log_number(mult[index]).unwrap()
+                ]
+            );
+        }
+    }
+
     #[test]
     fn transforms_and_lengths_have_explicit_boundaries() {
         assert_eq!(log_number(0.0), Ok(0.0));

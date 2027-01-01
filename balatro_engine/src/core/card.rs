@@ -4,6 +4,9 @@
 
 use crate::core::enums::{Edition, Enhancement, Rank, Seal, Suit};
 
+/// Debuff is stored in the packed ID so each card's lookup key reflects it.
+const DEBUFFED_BIT: u16 = 1 << 15;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScoringValues {
     pub trigger: u8,
@@ -86,9 +89,7 @@ impl ScoringValues {
 
 #[derive(Clone, Debug)]
 pub struct Card {
-    pub debuffed: bool,
     pub face_down: bool,
-    pub last_played_ante: Option<u8>,
     /// Rank, enhancement, edition and seal effects, plus permanent bonuses.
     pub scoring_values: ScoringValues,
     pub card_information: u16,
@@ -124,9 +125,7 @@ impl Card {
         let card_value = Card::calculate_card_value(&scoring_values);
 
         Card {
-            debuffed: false,
             face_down: false,
-            last_played_ante: None,
             scoring_values,
             card_information: id,
             concealed_properties: None,
@@ -136,9 +135,7 @@ impl Card {
 
     pub fn default() -> Card {
         Card {
-            debuffed: false,
             face_down: false,
-            last_played_ante: None,
             scoring_values: ScoringValues::default(),
             card_information: 0,
             concealed_properties: None,
@@ -153,7 +150,7 @@ impl Card {
         edition: Edition,
         seal: Seal,
     ) -> u16 {
-        // nothing: 1, rank: 4 bits, suit: 2, enhancement: 4, seal: 3, edition: 2.
+        // debuffed: 1, rank: 4 bits, suit: 2, enhancement: 4, seal: 3, edition: 2.
         ((rank as u16) << 11
             | ((suit as u16) << 9)
             | ((enhancement as u16) << 5)
@@ -167,7 +164,7 @@ impl Card {
     }
 
     pub fn rank(&self) -> u16 {
-        self.card_information >> 11
+        (self.card_information >> 11) & 0b1111
     }
 
     pub fn suit(&self) -> u16 {
@@ -187,7 +184,7 @@ impl Card {
     }
 
     pub fn get_rank(id: &u16) -> u16 {
-        id >> 11
+        (id >> 11) & 0b1111
     }
 
     pub fn get_suit(id: &u16) -> u16 {
@@ -206,24 +203,20 @@ impl Card {
         id & 0b11
     }
 
-    pub fn was_played_in_ante(&self, ante: u8) -> bool {
-        self.last_played_ante == Some(ante)
-    }
-
-    pub fn mark_played(&mut self, ante: u8) {
-        self.last_played_ante = Some(ante);
-    }
-
-    pub fn clear_play_history(&mut self) {
-        self.last_played_ante = None;
-    }
-
     pub fn is_debuffed(&self) -> bool {
-        self.debuffed
+        Card::get_debuffed(&self.card_information)
+    }
+
+    pub fn get_debuffed(id: &u16) -> bool {
+        id & DEBUFFED_BIT != 0
     }
 
     pub fn set_debuffed(&mut self, debuffed: bool) {
-        self.debuffed = debuffed;
+        if debuffed {
+            self.card_information |= DEBUFFED_BIT;
+        } else {
+            self.card_information &= !DEBUFFED_BIT;
+        }
     }
 
     pub fn is_face_down(&self) -> bool {
@@ -255,6 +248,11 @@ impl Card {
         &mut self.scoring_values
     }
 
+    pub(crate) fn add_permanent_chips(&mut self, chips: f64) {
+        self.scoring_values.chips += chips;
+        self.card_value = Self::calculate_card_value(&self.scoring_values);
+    }
+
     pub fn is_face_card(&self) -> bool {
         self.enhancement() != Enhancement::STONE && Rank::is_face_card(self.rank())
     }
@@ -271,7 +269,9 @@ impl Card {
         if self.enhancement() != Enhancement::STONE {
             self.scoring_values.chips -= Rank::base_chips(self.rank()) as f64;
         }
-        self.card_information = (rank as u16) << 11 | (self.card_information << 5) >> 5;
+        self.card_information = (self.card_information & DEBUFFED_BIT)
+            | (rank as u16) << 11
+            | (self.card_information << 5) >> 5;
         if self.enhancement() != Enhancement::STONE {
             self.scoring_values.chips += Rank::base_chips(self.rank()) as f64;
         }
@@ -315,7 +315,8 @@ impl Card {
     }
 
     pub fn copy_properties_from(&mut self, other: &Card) {
-        self.card_information = other.card_information;
+        self.card_information =
+            (other.card_information & !DEBUFFED_BIT) | (self.card_information & DEBUFFED_BIT);
         self.scoring_values = other.scoring_values;
     }
 }

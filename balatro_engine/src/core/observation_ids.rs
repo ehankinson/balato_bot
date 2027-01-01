@@ -83,7 +83,7 @@ pub(super) fn boss_blinds(value: BossBlinds) -> i32 {
         BossBlinds::Arm => 6,
         BossBlinds::Club => 7,
         BossBlinds::Fish => 8,
-        BossBlinds::Psychich => 9,
+        BossBlinds::Psychic => 9,
         BossBlinds::Goad => 10,
         BossBlinds::Water => 11,
         BossBlinds::Window => 12,

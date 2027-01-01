@@ -1,8 +1,10 @@
+use crate::core::blind::Blind;
 use crate::core::card::Card;
 use crate::core::consumable::{DEFAULT_CONSUMABLE_PRICE, OwnedConsumable};
 use crate::core::enums::{Consumable, Decks, Planet, Spectral, Tarot, Vouchers};
-use crate::core::game::GameState;
-use crate::core::joker::{Joker, UpdateEvent};
+use crate::core::game_state::GameState;
+use crate::core::joker::Joker;
+use crate::core::joker_types::JokerEvent;
 use crate::core::joker_types::JokerKind;
 use crate::core::pack::{PackOpening, ShopPack, random_shop_pack, random_shop_playing_card};
 use chacha20::ChaCha12Rng;
@@ -112,7 +114,7 @@ impl ShopItem {
     }
 
     pub(crate) fn price(&self, state: &GameState) -> u16 {
-        if state.jokers.modifiers().free_planets
+        if state.joker_modifiers.free_planets
             && matches!(
                 self,
                 ShopItem::Consumable {
@@ -245,6 +247,7 @@ impl ShopState {
         &mut self,
         index: usize,
         state: &mut GameState,
+        blind: &mut Blind,
     ) -> Result<(), ShopError> {
         let item = self.items.get(index).ok_or(ShopError::InvalidOffer)?;
         let price = item.price(state);
@@ -253,10 +256,8 @@ impl ShopState {
         let item = self.items.remove(index);
         state.money -= price as i16;
         match item {
-            ShopItem::Joker { mut joker, .. } => {
-                joker.apply_discount(state.shop_discount_percent);
-                state.jokers.add(joker);
-                state.update_jokers(UpdateEvent::JokerOrderChanged);
+            ShopItem::Joker { joker, .. } => {
+                state.acquire_joker(blind, joker);
             }
             ShopItem::Consumable { consumable, price } => {
                 state
@@ -265,7 +266,7 @@ impl ShopState {
             }
             ShopItem::PlayingCard { card, .. } => {
                 state.deck.add_card_to_deck(card);
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state.deck_changed(blind, 1, 0);
             }
         }
         Ok(())
@@ -275,6 +276,7 @@ impl ShopState {
         &mut self,
         index: usize,
         state: &mut GameState,
+        blind: &mut Blind,
     ) -> Result<PackOpening, ShopError> {
         let pack = self.packs.get(index).ok_or(ShopError::InvalidOffer)?;
         let price = pack.price(state);
@@ -282,16 +284,22 @@ impl ShopState {
 
         let pack = self.packs.remove(index);
         state.money -= price as i16;
-        Ok(pack.open(state))
+        Ok(pack.open(state, blind))
     }
 
-    pub(crate) fn reroll(&mut self, state: &mut GameState) -> Result<(), ShopError> {
-        require_funds(state, self.reroll_cost)?;
-        state.money -= self.reroll_cost as i16;
+    pub(crate) fn reroll(
+        &mut self,
+        state: &mut GameState,
+        blind: &mut Blind,
+    ) -> Result<(), ShopError> {
+        let free = state.joker_modifiers.free_rerolls > 0;
+        let price = if free { 0 } else { self.reroll_cost };
+        require_funds(state, price)?;
+        state.money -= price as i16;
         state.counters.shop_rerolls = state.counters.shop_rerolls.saturating_add(1);
 
-        let next_reroll_cost = self.reroll_cost.saturating_add(1);
-        state.update_jokers(UpdateEvent::ShopRerolled);
+        let next_reroll_cost = self.reroll_cost.saturating_add(u16::from(!free));
+        state.emit_joker_event(blind, JokerEvent::ShopRerolled { free });
         self.refresh_base_items(state);
         self.reroll_cost = next_reroll_cost;
         Ok(())
@@ -303,7 +311,7 @@ pub(crate) fn random_base_item(kind: ShopOfferKind, state: &mut GameState) -> Sh
         ShopOfferKind::Joker => {
             let mut joker = random_shop_joker(state);
             joker.set_edition(crate::core::voucher::random_shop_joker_edition(state));
-            joker.roll_stickers(state.blind.stake, &mut state.rng);
+            joker.roll_stickers(state.stake, &mut state.rng);
             let price = joker.price();
             ShopItem::Joker { joker, price }
         }
@@ -423,7 +431,7 @@ fn available_spectral_cards(state: &GameState) -> Vec<Spectral> {
 }
 
 pub(crate) fn require_funds(state: &GameState, price: u16) -> Result<(), ShopError> {
-    if i32::from(state.money) >= i32::from(price) {
+    if i32::from(state.money) + i32::from(state.joker_modifiers.credit_limit) >= i32::from(price) {
         Ok(())
     } else {
         Err(ShopError::InsufficientFunds)

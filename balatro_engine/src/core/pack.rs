@@ -1,11 +1,12 @@
+use crate::core::blind::Blind;
 use crate::core::card::Card;
 use crate::core::consumable::{ConsumableTarget, ConsumableUseError};
 use crate::core::enums::{
     ALL_RANKS, ALL_SUITS, Consumable, Edition, Enhancement, Planet, Seal, Spectral, Tarot,
 };
-use crate::core::game::GameState;
-use crate::core::hand::HandCard;
-use crate::core::joker::{Joker, UpdateEvent};
+use crate::core::game_state::GameState;
+use crate::core::joker::Joker;
+use crate::core::joker_types::JokerEvent;
 use crate::core::joker_types::{JokerKind, JokerRarity};
 use crate::core::shop::ShopItem;
 use crate::core::voucher::{random_shop_joker_edition, random_standard_pack_edition};
@@ -39,7 +40,7 @@ pub(crate) struct ShopPack {
 
 impl ShopPack {
     pub(crate) fn price(&self, state: &GameState) -> u16 {
-        if self.kind == BoosterPackKind::Celestial && state.jokers.modifiers().free_planets {
+        if self.kind == BoosterPackKind::Celestial && state.joker_modifiers.free_planets {
             0
         } else {
             state.shop_price(self.price)
@@ -74,7 +75,7 @@ impl ShopPack {
         usize::from(self.size == BoosterPackSize::Mega) + 1
     }
 
-    pub(crate) fn open(&self, state: &mut GameState) -> PackOpening {
+    pub(crate) fn open(&self, state: &mut GameState, blind: &mut Blind) -> PackOpening {
         let mut generated_consumables = Vec::with_capacity(self.option_count());
         let mut generated_jokers = Vec::with_capacity(self.option_count());
         let mut options = Vec::with_capacity(self.option_count());
@@ -84,9 +85,7 @@ impl ShopPack {
                 && state.has_voucher(crate::core::enums::Vouchers::Telescope)
             {
                 PackOption::Consumable(Consumable::Planet(planet_for_hand(
-                    state
-                        .most_played_hand()
-                        .unwrap_or(crate::core::enums::PokerHand::HighCard),
+                    state.most_played_hand(),
                 )))
             } else {
                 random_option(self.kind, state, &generated_consumables, &generated_jokers)
@@ -98,7 +97,15 @@ impl ShopPack {
             }
             options.push(option);
         }
-        state.update_jokers(UpdateEvent::BoosterPackOpened);
+        state.emit_joker_event(
+            blind,
+            JokerEvent::PackOpened(crate::core::joker_types::PackOpenedInfo {
+                kind: self.kind,
+                consumable_slots: state
+                    .consumable_capacity()
+                    .saturating_sub(state.consumables.len()),
+            }),
+        );
         PackOpening {
             kind: self.kind,
             size: self.size,
@@ -161,16 +168,20 @@ impl PackOpening {
         self.options.get(index).ok_or(PackError::InvalidSelection)
     }
 
-    pub(crate) fn select(&mut self, index: usize, state: &mut GameState) -> Result<(), PackError> {
+    pub(crate) fn select(
+        &mut self,
+        index: usize,
+        state: &mut GameState,
+        blind: &mut Blind,
+    ) -> Result<(), PackError> {
         self.validate_select(index, state)?;
         match self.options.remove(index) {
             PackOption::Joker(joker) => {
-                state.jokers.add(joker);
-                state.update_jokers(UpdateEvent::JokerOrderChanged);
+                state.acquire_joker(blind, joker);
             }
             PackOption::PlayingCard(card) => {
                 state.deck.add_card_to_deck(card);
-                state.update_jokers(UpdateEvent::DeckChanged { cards_added: 1 });
+                state.deck_changed(blind, 1, 0);
             }
             PackOption::Consumable(_) => unreachable!("validated acquisition"),
         }
@@ -183,24 +194,29 @@ impl PackOpening {
         index: usize,
         target: &ConsumableTarget,
         state: &mut GameState,
-        hand: &mut Vec<HandCard>,
+        blind: &mut Blind,
+        hand: &mut [u16; 32],
     ) -> Result<(), PackError> {
         let PackOption::Consumable(consumable) = self.option(index)? else {
             return Err(PackError::InvalidSelection);
         };
         state
-            .use_pack_consumable(*consumable, hand, target)
+            .use_pack_consumable(*consumable, blind, hand, target)
             .map_err(PackError::Consumable)?;
         self.options.remove(index);
         self.choices -= 1;
         Ok(())
     }
 
-    pub(crate) fn skip(&mut self, state: &mut GameState) -> Result<(), PackError> {
+    pub(crate) fn skip(
+        &mut self,
+        state: &mut GameState,
+        blind: &mut Blind,
+    ) -> Result<(), PackError> {
         if self.choices == 0 {
             return Err(PackError::InvalidSelection);
         }
-        state.update_jokers(UpdateEvent::BoosterPackSkipped);
+        state.emit_joker_event(blind, JokerEvent::PackSkipped);
         self.choices = 0;
         Ok(())
     }
@@ -274,7 +290,7 @@ fn random_option(
         BoosterPackKind::Buffoon => {
             let mut joker = random_pack_joker(state, generated_jokers);
             joker.set_edition(random_shop_joker_edition(state));
-            joker.roll_stickers(state.blind.stake, &mut state.rng);
+            joker.roll_stickers(state.stake, &mut state.rng);
             PackOption::Joker(joker)
         }
         BoosterPackKind::Spectral => {

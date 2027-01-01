@@ -1,6 +1,6 @@
 use crate::core::blind::BlindKind;
 use crate::core::enums::{BossBlinds, SkipTag};
-use crate::core::game::GameState;
+use crate::core::game_state::GameState;
 use rand::prelude::IndexedRandom;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

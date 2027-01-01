@@ -3,7 +3,6 @@ use crate::core::blind::BlindKind;
 use crate::core::consumable::ConsumableUseSource;
 use crate::core::enums::{BossBlinds, Consumable, Spectral};
 use crate::core::game::{ActionError, ActionKind, DecisionError, DecisionPoint, Game, GameAction};
-use crate::core::hand::HandCard;
 use crate::core::pack::{PackError, PackOption};
 use crate::core::selection::{valid_indices, valid_permutation};
 use crate::core::shop::{ShopError, require_funds};
@@ -83,7 +82,7 @@ impl Game {
         if self.decision_point() == DecisionPoint::RunComplete {
             return Err(ActionError::InvalidPhase);
         }
-        let empty = Vec::new();
+        let empty = [0; 32];
         let hand = self.active_hand().unwrap_or(&empty);
         match action {
             SelectBlind(kind) | SkipBlind(kind) => {
@@ -105,10 +104,18 @@ impl Game {
                 match action {
                     PlayCards(_) => self
                         .state
-                        .blind
-                        .validate_play(indices)
+                        .validate_boss_play(&self.blind, indices)
                         .map_err(|_| ActionError::InvalidAction)?,
-                    _ if self.state.blind.discards_remaining == 0 => {
+                    DiscardCards(indices)
+                        if self.state.boss_activated(BossBlinds::CeruleanBell)
+                            && self
+                                .state
+                                .forced_card_index
+                                .is_some_and(|forced| indices.contains(&forced)) =>
+                    {
+                        return Err(ActionError::InvalidAction);
+                    }
+                    _ if self.discards_remaining() == 0 => {
                         return Err(ActionError::InvalidAction);
                     }
                     _ => {}
@@ -277,7 +284,7 @@ impl Game {
         if source.is_some() && !kind.has_source() {
             return Err(ActionError::InvalidAction);
         }
-        let empty = Vec::new();
+        let empty = [0; 32];
         let hand = self.active_hand().unwrap_or(&empty);
         let mut result = ActionConstraints {
             source_mask: vec![],
@@ -383,22 +390,22 @@ impl Game {
             PlayCards | DiscardCards => {
                 let available = self.decision_point() == DecisionPoint::PlayingHand
                     && if kind == PlayCards {
-                        self.state.blind.hands_remaining > 0
+                        self.hands_remaining() > 0
                     } else {
-                        self.state.blind.discards_remaining > 0
+                        self.discards_remaining() > 0
                     };
                 result.target_collection = TargetCollection::Hand;
                 result.target_mask = vec![available; hand.len()];
                 result.required_targets = vec![false; hand.len()];
                 if available
                     && kind == PlayCards
-                    && !self.state.blind.boss_ability_disabled
+                    && !self.state.boss_ability_disabled
                     && matches!(
-                        self.state.blind.kind,
+                        self.state.active_blind,
                         BlindKind::Boss(BossBlinds::CeruleanBell)
                     )
                 {
-                    if let Some(index) = self.state.blind.forced_card_index {
+                    if let Some(index) = self.state.forced_card_index {
                         if let Some(required) = result.required_targets.get_mut(index) {
                             *required = true;
                         }
@@ -539,7 +546,7 @@ impl Game {
     fn public_consumable_availability(
         &self,
         card: Consumable,
-        hand: &[HandCard],
+        hand: &[u16; 32],
         kind: ActionKind,
         index: usize,
     ) -> (bool, bool) {
